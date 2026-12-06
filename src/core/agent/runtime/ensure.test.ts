@@ -1,260 +1,112 @@
-// ============================================
-// runtime.ensure: reuse an already-debuggable Chrome or fail clean.
-// Mock CDP HTTP only. Does not fake with Playwright.
-// ============================================
+// runtime.ensure: reuse an already-debuggable Chrome or fail clean. Mock CDP HTTP only;
+// does not fake with Playwright.
 
-import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AgentTabError } from '../errors';
-import { POST as discoverPost } from '@/app/api/agent/route';
+import { api, expectClean, expectNoLeak, importsOf, mockCdp, OPEN_PAGE, rejection, type Server } from '@/test/agent';
 import { __resetAgentTabs } from '../browserTabs';
-import { FORBIDDEN_CALLER_KEYS } from '../contract';
 import { clearProcessAttachHttp } from './attach';
-import { setFindChromeForTests } from './chrome';
-import { setListOsProcessesForTests } from './chromeProcesses';
-import {
-    __ensuredLaunchProfile,
-    __hasLaunchedDebugChrome,
-    __stopEnsuredChrome,
-    debugChromeProfile,
-    ensureRuntime,
-    setEnsureLaunchForTests,
-    setEverydayChromeRunningForTests
-} from './ensure';
-import { setDefaultUserDataDirForTests } from './userDataDir';
+import { __ensuredChrome, __stopEnsuredChrome, debugChromeProfile, ensureRuntime } from './ensure';
+import { resetSeams, seams } from './seams';
 
-async function json(res: Response) {
-    return { status: res.status, body: await res.json() };
-}
-
-function collectKeys(value: unknown, into: Set<string> = new Set()): Set<string> {
-    if (!value || typeof value !== 'object') return into;
-    if (Array.isArray(value)) {
-        for (const item of value) collectKeys(item, into);
-        return into;
-    }
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-        into.add(key);
-        collectKeys(child, into);
-    }
-    return into;
-}
-
-function expectNoRuntimeLeak(value: unknown) {
-    const keys = collectKeys(value);
-    for (const forbidden of FORBIDDEN_CALLER_KEYS) {
-        expect(keys.has(forbidden), `caller-visible leak: ${forbidden}`).toBe(false);
-    }
-}
-
-function mockCdp() {
-    const server = http.createServer((req, res) => {
-        const url = req.url ?? '/';
-        if (url === '/json/version') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-                JSON.stringify({
-                    webSocketDebuggerUrl: 'ws://127.0.0.1:1/devtools/browser/fake',
-                    Browser: 'HeadlessChrome/mock'
-                })
-            );
-            return;
-        }
-        if (url === '/json/list') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-                JSON.stringify([
-                    {
-                        id: 'PAGE-1',
-                        type: 'page',
-                        title: 'Already open',
-                        url: 'https://example.test/open'
-                    }
-                ])
-            );
-            return;
-        }
-        res.writeHead(404);
-        res.end();
-    });
-    return new Promise<{ origin: string; close: () => Promise<void> }>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') {
-                reject(new Error('mock CDP failed to bind'));
-                return;
-            }
-            resolve({
-                origin: `http://127.0.0.1:${addr.port}`,
-                close: () =>
-                    new Promise((done, fail) => {
-                        server.close((err) => (err ? fail(err) : done()));
-                    })
-            });
-        });
-        server.on('error', reject);
-    });
-}
-
-function userDataDirFromArgs(args: string[]): string | undefined {
-    return args.find((arg) => arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
-}
+const LEAKY = /cdpUrl|9222|BrowserContext|user-data-dir|\.omni|profile/i;
+const EXPECTED_TARGETS = [{ id: OPEN_PAGE.id, title: OPEN_PAGE.title, url: OPEN_PAGE.url }];
 
 afterEach(async () => {
     delete process.env.OMNI_CDP_URL;
-    setFindChromeForTests(null);
-    setEverydayChromeRunningForTests(null);
-    setListOsProcessesForTests(null);
-    setEnsureLaunchForTests(null);
-    setDefaultUserDataDirForTests(null);
+    resetSeams();
     await __stopEnsuredChrome();
     await __resetAgentTabs();
 });
 
+/** Nothing attached, no OMNI_CDP_URL, and this Chrome binary (or none). */
+function fresh(chrome: string | null, everydayChrome: boolean): void {
+    clearProcessAttachHttp();
+    delete process.env.OMNI_CDP_URL;
+    seams.everydayChrome = everydayChrome;
+    seams.findChrome = () => chrome;
+}
+
+/** A fake launch that records Chrome's args and answers on `mock`. */
+function fakeLaunch(mock: Server): () => string[] {
+    let captured: string[] = [];
+    seams.launch = (args, profile) => {
+        captured = args;
+        return Promise.resolve({ httpBase: mock.origin, profile, pid: 4242, alive: () => true, stop: () => Promise.resolve() });
+    };
+    return () => captured;
+}
+
+const userDataDirOf = (args: string[]): string | undefined =>
+    args.find((arg) => arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
+
+async function expectTargets(): Promise<void> {
+    const targets = await api.invoke('runtime.targets');
+    expect(targets.status).toBe(200);
+    expect(targets.body.targets).toEqual(EXPECTED_TARGETS);
+    expectNoLeak(targets.body);
+}
+
+async function expectLaunched(): Promise<void> {
+    const ensured = await api.invoke('runtime.ensure');
+    expect(ensured.status).toBe(200);
+    expect(ensured.body).toMatchObject({ attached: true, launched: true, tabRuntime: 'cdp', disposeCloses: 'omni-target', keyRequired: false });
+    for (const key of ['userDataDir', 'profileDir', 'debugPort']) expect(ensured.body[key]).toBeUndefined();
+    expectNoLeak(ensured.body);
+}
+
 describe('runtime.ensure', () => {
     it('this file does not import Playwright', () => {
-        const imports = fs
-            .readFileSync(new URL(import.meta.url), 'utf8')
-            .split('\n')
-            .filter((line) => /^\s*import\s/.test(line))
-            .join('\n');
-        expect(imports).not.toMatch(/playwright/i);
+        expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
     });
 
     it('fails clean with 503 when no Chrome exists and nothing is already debuggable', async () => {
-        setEverydayChromeRunningForTests(false);
-        setFindChromeForTests(() => null);
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
+        fresh(null, false);
+        // A user debug Chrome on 9222 is the reuse path, not the missing-binary path.
+        const alreadyDebug = await fetch('http://127.0.0.1:9222/json/version').then((res) => res.ok, () => false);
+        if (alreadyDebug) return;
 
-        let alreadyDebug = false;
-        try {
-            const res = await fetch('http://127.0.0.1:9222/json/version');
-            alreadyDebug = res.ok;
-        } catch {
-            alreadyDebug = false;
-        }
-        if (alreadyDebug) {
-            // A user debug Chrome on 9222 is the reuse path, not the missing-binary path.
-            return;
-        }
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(503);
-            expect((error as AgentTabError).status).not.toBe(500);
-            expect((error as AgentTabError).status).not.toBe(409);
-            expect((error as AgentTabError).message).toMatch(/No local Chrome\/Chromium\/Edge found/i);
-            expect((error as AgentTabError).message).not.toMatch(/already open|not debuggable/i);
-            expect((error as AgentTabError).message).not.toMatch(/cdpUrl|port must/i);
-        }
-
-        const listed = await json(
-            await discoverPost(
-                new Request('http://localhost/api/agent', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ affordance: 'runtime.ensure', input: {} })
-                })
-            )
-        );
-        expect(listed.status).toBe(503);
-        expect(listed.status).not.toBe(500);
-        expect(listed.status).not.toBe(409);
-        expect(listed.body.keyRequired).toBe(false);
-        expect(typeof listed.body.error).toBe('string');
-        expect(String(listed.body.error)).toMatch(/No local Chrome\/Chromium\/Edge found/i);
-        expectNoRuntimeLeak(listed.body);
+        const message = await rejection(ensureRuntime(), 503);
+        expect(message).toMatch(/No local Chrome\/Chromium\/Edge found/i);
+        expect(message).not.toMatch(/already open|not debuggable/i);
+        expect(message).not.toMatch(/cdpUrl|port must/i);
+        expectClean(await api.invoke('runtime.ensure'), 503, /No local Chrome\/Chromium\/Edge found/i);
     });
 
     it('fails closed with 409 when everyday Chrome is open and nothing is attachable', async () => {
-        setEverydayChromeRunningForTests(true);
+        fresh(null, true);
         let locateCalls = 0;
-        setFindChromeForTests(() => {
+        seams.findChrome = () => {
             locateCalls += 1;
             return null;
-        });
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(409);
-            expect((error as AgentTabError).status).not.toBe(500);
-            expect((error as AgentTabError).status).not.toBe(503);
-            expect((error as AgentTabError).message).toMatch(/already open/i);
-            expect((error as AgentTabError).message).toMatch(/not debuggable/i);
-            expect((error as AgentTabError).message).toMatch(/quit|restart/i);
-            expect((error as AgentTabError).message).toMatch(/retry/i);
-            expect((error as AgentTabError).message).not.toMatch(
-                /cdpUrl|9222|BrowserContext|user-data-dir|\.omni|profile/i
-            );
-        }
+        };
+        const message = await rejection(ensureRuntime(), 409);
+        for (const pattern of [/already open/i, /not debuggable/i, /quit|restart/i, /retry/i]) expect(message).toMatch(pattern);
+        expect(message).not.toMatch(LEAKY);
         expect(locateCalls).toBe(0);
 
-        const listed = await json(
-            await discoverPost(
-                new Request('http://localhost/api/agent', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ affordance: 'runtime.ensure', input: {} })
-                })
-            )
-        );
-        expect(listed.status).toBe(409);
-        expect(listed.status).not.toBe(500);
-        expect(listed.status).not.toBe(503);
-        expect(listed.body.keyRequired).toBe(false);
-        expect(typeof listed.body.error).toBe('string');
-        expect(String(listed.body.error)).toMatch(/already open/i);
-        expect(String(listed.body.error)).toMatch(/not debuggable/i);
-        expect(String(listed.body.error)).not.toMatch(
-            /cdpUrl|9222|BrowserContext|user-data-dir|\.omni|profile/i
-        );
+        const listed = await api.invoke('runtime.ensure');
+        expectClean(listed, 409, /already open/i);
+        expect(listed.body.error).toMatch(/not debuggable/i);
+        expect(listed.body.error).not.toMatch(LEAKY);
         expect(listed.body.attached).toBeUndefined();
         expect(listed.body.launched).toBeUndefined();
-        expectNoRuntimeLeak(listed.body);
     });
 
     it('attaches to an already-debuggable Chrome without launching a second one', async () => {
-        const mock = await mockCdp();
-        setEverydayChromeRunningForTests(true);
-        setFindChromeForTests(() => {
+        const mock = await mockCdp([OPEN_PAGE]);
+        seams.everydayChrome = true;
+        seams.findChrome = () => {
             throw new Error('findChrome must not run when a debug Chrome is already up');
-        });
+        };
         process.env.OMNI_CDP_URL = mock.origin;
-
         try {
             const result = await ensureRuntime();
-            expect(result.attached).toBe(true);
-            expect(result.launched).toBe(false);
-            expect(result.tabRuntime).toBe('cdp');
-            expect(result.disposeCloses).toBe('omni-target');
-            expectNoRuntimeLeak(result);
-
-            const targets = await json(
-                await discoverPost(
-                    new Request('http://localhost/api/agent', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ affordance: 'runtime.targets', input: {} })
-                    })
-                )
-            );
-            expect(targets.status).toBe(200);
-            expect(targets.body.targets).toEqual([
-                { id: 'PAGE-1', title: 'Already open', url: 'https://example.test/open' }
-            ]);
-            expectNoRuntimeLeak(targets.body);
+            expect(result).toEqual({ attached: true, launched: false, tabRuntime: 'cdp', disposeCloses: 'omni-target' });
+            expectNoLeak(result);
+            await expectTargets();
         } finally {
             await mock.close();
         }
@@ -265,109 +117,39 @@ describe('runtime.ensure', () => {
         const lock = path.join(defaultDir, 'SingletonLock');
         fs.writeFileSync(lock, 'locked');
         let launched = 0;
-        setEverydayChromeRunningForTests(true);
-        setDefaultUserDataDirForTests(defaultDir);
-        setEnsureLaunchForTests(async () => {
+        fresh('/usr/bin/google-chrome', true);
+        seams.defaultUserDataDir = defaultDir;
+        seams.launch = () => {
             launched += 1;
-            throw new Error('must not launch while everyday Chrome is open');
-        });
-        setFindChromeForTests(() => '/usr/bin/google-chrome');
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(409);
-            expect((error as AgentTabError).message).toMatch(/already open/i);
-            expect((error as AgentTabError).message).toMatch(/not debuggable/i);
-        }
+            return Promise.reject(new Error('must not launch while everyday Chrome is open'));
+        };
+        const message = await rejection(ensureRuntime(), 409);
+        expect(message).toMatch(/already open/i);
+        expect(message).toMatch(/not debuggable/i);
         expect(launched).toBe(0);
-        expect(__hasLaunchedDebugChrome()).toBe(false);
+        expect(__ensuredChrome()).toBeNull();
         expect(fs.existsSync(lock)).toBe(true);
         fs.rmSync(defaultDir, { recursive: true, force: true });
     });
 
     it('launches the existing default profile — not .omni/chrome-debug — when Chrome is quit', async () => {
-        const mock = await mockCdp();
+        const mock = await mockCdp([OPEN_PAGE]);
         const defaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-default-ud-'));
         const lock = path.join(defaultDir, 'SingletonLock');
         fs.writeFileSync(lock, 'stale');
-        let captured: string[] = [];
-        setEverydayChromeRunningForTests(false);
-        setDefaultUserDataDirForTests(defaultDir);
-        setFindChromeForTests(() => '/usr/bin/google-chrome');
-        setEnsureLaunchForTests(async (_chrome, args, resolved) => {
-            captured = args;
-            return {
-                proc: {
-                    pid: 4242,
-                    exitCode: null,
-                    once() {
-                        return this;
-                    },
-                    removeAllListeners() {
-                        return this;
-                    },
-                    kill() {
-                        return true;
-                    }
-                } as never,
-                httpBase: mock.origin,
-                port: 1,
-                profile: resolved.dir,
-                kind: resolved.kind
-            };
-        });
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
+        fresh('/usr/bin/google-chrome', false);
+        seams.defaultUserDataDir = defaultDir;
+        const captured = fakeLaunch(mock);
         try {
-            const listed = await json(
-                await discoverPost(
-                    new Request('http://localhost/api/agent', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ affordance: 'runtime.ensure', input: {} })
-                    })
-                )
-            );
-            expect(listed.status).toBe(200);
-            expect(listed.body.attached).toBe(true);
-            expect(listed.body.launched).toBe(true);
-            expect(listed.body.tabRuntime).toBe('cdp');
-            expect(listed.body.disposeCloses).toBe('omni-target');
-            expect(listed.body.keyRequired).toBe(false);
-            expect(listed.body.userDataDir).toBeUndefined();
-            expect(listed.body.profileDir).toBeUndefined();
-            expect(listed.body.debugPort).toBeUndefined();
-            expectNoRuntimeLeak(listed.body);
-
-            const used = userDataDirFromArgs(captured);
+            await expectLaunched();
+            const used = userDataDirOf(captured());
             expect(used).toBe(defaultDir);
             expect(used).not.toMatch(/chrome-debug|\.omni/);
-            expect(captured.some((arg) => arg.includes('chrome-debug'))).toBe(false);
-            expect(captured).toContainEqual(expect.stringMatching(/^--remote-debugging-port=/));
-            expect(__ensuredLaunchProfile()).toEqual({ dir: defaultDir, kind: 'default' });
+            expect(captured().some((arg) => arg.includes('chrome-debug'))).toBe(false);
+            expect(captured()).toContainEqual(expect.stringMatching(/^--remote-debugging-port=/));
+            expect(__ensuredChrome()?.profile).toEqual({ dir: defaultDir, kind: 'default' });
             expect(fs.existsSync(lock)).toBe(true);
-
-            const targets = await json(
-                await discoverPost(
-                    new Request('http://localhost/api/agent', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ affordance: 'runtime.targets', input: {} })
-                    })
-                )
-            );
-            expect(targets.status).toBe(200);
-            expect(targets.body.targets).toEqual([
-                { id: 'PAGE-1', title: 'Already open', url: 'https://example.test/open' }
-            ]);
-            expectNoRuntimeLeak(targets.body);
-
+            await expectTargets();
             await __stopEnsuredChrome();
             expect(fs.existsSync(defaultDir)).toBe(true);
         } finally {
@@ -377,59 +159,16 @@ describe('runtime.ensure', () => {
     });
 
     it('falls back to .omni/chrome-debug only when no default profile exists', async () => {
-        const mock = await mockCdp();
-        let captured: string[] = [];
-        setEverydayChromeRunningForTests(false);
-        setDefaultUserDataDirForTests(false);
-        setFindChromeForTests(() => '/usr/bin/google-chrome');
-        setEnsureLaunchForTests(async (_chrome, args, resolved) => {
-            captured = args;
-            return {
-                proc: {
-                    pid: 4243,
-                    exitCode: null,
-                    once() {
-                        return this;
-                    },
-                    removeAllListeners() {
-                        return this;
-                    },
-                    kill() {
-                        return true;
-                    }
-                } as never,
-                httpBase: mock.origin,
-                port: 1,
-                profile: resolved.dir,
-                kind: resolved.kind
-            };
-        });
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
+        const mock = await mockCdp([OPEN_PAGE]);
+        fresh('/usr/bin/google-chrome', false);
+        seams.defaultUserDataDir = false;
+        const captured = fakeLaunch(mock);
         try {
-            const listed = await json(
-                await discoverPost(
-                    new Request('http://localhost/api/agent', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ affordance: 'runtime.ensure', input: {} })
-                    })
-                )
-            );
-            expect(listed.status).toBe(200);
-            expect(listed.body.attached).toBe(true);
-            expect(listed.body.launched).toBe(true);
-            expect(listed.body.tabRuntime).toBe('cdp');
-            expectNoRuntimeLeak(listed.body);
-
-            const used = userDataDirFromArgs(captured);
+            await expectLaunched();
+            const used = userDataDirOf(captured());
             expect(used).toBe(debugChromeProfile());
             expect(used).toMatch(/chrome-debug/);
-            expect(__ensuredLaunchProfile()).toEqual({
-                dir: debugChromeProfile(),
-                kind: 'debug'
-            });
+            expect(__ensuredChrome()?.profile).toEqual({ dir: debugChromeProfile(), kind: 'debug' });
         } finally {
             await mock.close();
         }

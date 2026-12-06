@@ -1,108 +1,74 @@
-// ============================================
-// Resolve the everyday Chrome/Chromium/Edge user-data-dir for this OS.
-// Used by runtime.ensure when Chrome is quit. Never kill Chrome.
-// Tests must opt in — Vitest does not open the machine's real profile.
-// ============================================
+// The everyday Chrome/Chromium/Edge user-data-dir on this OS, for runtime.ensure when
+// Chrome is quit. Vitest never opens the machine's real profile unless a test opts in.
 
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { inTest } from './paths';
+import { seams } from './seams';
 
-export type BrowserKind = 'chrome' | 'chromium' | 'edge';
+type BrowserKind = 'chrome' | 'chromium' | 'edge';
+type Env = Record<string, string | undefined>;
+export type UserDataDirLookup = { platform?: NodeJS.Platform; env?: Env; home?: string; chromeBinary?: string | null };
 
-export type UserDataDirLookup = {
-    platform?: NodeJS.Platform;
-    env?: Record<string, string | undefined>;
-    home?: string;
-    chromeBinary?: string | null;
-};
+const KINDS: BrowserKind[] = ['chrome', 'chromium', 'edge'];
+const DIRS = {
+    win32: { chrome: ['Google', 'Chrome', 'User Data'], chromium: ['Chromium', 'User Data'], edge: ['Microsoft', 'Edge', 'User Data'] },
+    darwin: { chrome: ['Google Chrome'], chromium: ['Chromium'], edge: ['Microsoft Edge'] },
+    linux: { chrome: ['google-chrome'], chromium: ['chromium'], edge: ['microsoft-edge'] }
+} satisfies Record<string, Record<BrowserKind, string[]>>;
 
-/** `false` = no default profile. `string` = that path if it exists. `null` = reset. */
-let defaultDirOverride: string | false | null = null;
+const orElse = (value: string | undefined, fallback: string): string =>
+    value === undefined || value === '' ? fallback : value;
 
-export function setDefaultUserDataDirForTests(value: string | false | null): void {
-    defaultDirOverride = value;
-}
-
-function safeHome(env: Record<string, string | undefined> = process.env): string {
-    try {
-        return os.homedir() || env.HOME || env.USERPROFILE || '';
-    } catch {
-        return env.HOME || env.USERPROFILE || '';
-    }
-}
-
-function joinOs(platform: NodeJS.Platform, ...parts: string[]): string {
-    const sep = platform === 'win32' ? '\\' : '/';
-    const cleaned = parts.filter((part) => part !== undefined && part !== '');
-    if (cleaned.length === 0) return '';
-    let out = cleaned[0].replace(/[\\/]+$/, '');
-    for (const part of cleaned.slice(1)) {
-        const piece = part.replace(/^[\\/]+/, '').replace(/[\\/]+$/, '');
-        if (!piece) continue;
-        out = `${out}${sep}${piece}`;
-    }
-    return out;
-}
-
-export function classifyChromeBinary(chromeBinary?: string | null): BrowserKind | null {
-    if (!chromeBinary) return null;
-    const lower = chromeBinary.replace(/\\/g, '/').toLowerCase();
-    if (lower.includes('msedge') || lower.includes('microsoft-edge') || lower.includes('microsoft edge')) {
-        return 'edge';
-    }
+function classify(binary: string): BrowserKind | null {
+    const lower = binary.replace(/\\/g, '/').toLowerCase();
+    if (/msedge|microsoft[- ]edge/.test(lower)) return 'edge';
     if (lower.includes('chromium')) return 'chromium';
-    if (lower.includes('chrome')) return 'chrome';
-    return null;
+    return lower.includes('chrome') ? 'chrome' : null;
 }
 
-function dirsForKind(
-    kind: BrowserKind,
-    platform: NodeJS.Platform,
-    home: string,
-    env: Record<string, string | undefined>
-): string[] {
-    if (platform === 'win32') {
-        const local = env.LOCALAPPDATA || joinOs(platform, home, 'AppData', 'Local');
-        if (kind === 'chrome') return [joinOs(platform, local, 'Google', 'Chrome', 'User Data')];
-        if (kind === 'chromium') return [joinOs(platform, local, 'Chromium', 'User Data')];
-        return [joinOs(platform, local, 'Microsoft', 'Edge', 'User Data')];
+type Os = keyof typeof DIRS;
+
+function baseDir(platform: Os, home: string, env: Env): string {
+    if (platform === 'win32') return orElse(env.LOCALAPPDATA, path.win32.join(home, 'AppData', 'Local'));
+    if (platform === 'darwin') return path.posix.join(home, 'Library', 'Application Support');
+    return orElse(env.XDG_CONFIG_HOME, path.posix.join(home, '.config'));
+}
+
+function homeDir(env: Env): string {
+    try {
+        return os.homedir();
+    } catch {
+        return env.HOME ?? env.USERPROFILE ?? '';
     }
-    if (platform === 'darwin') {
-        const support = joinOs(platform, home, 'Library', 'Application Support');
-        if (kind === 'chrome') return [joinOs(platform, support, 'Google Chrome')];
-        if (kind === 'chromium') return [joinOs(platform, support, 'Chromium')];
-        return [joinOs(platform, support, 'Microsoft Edge')];
-    }
-    const config = env.XDG_CONFIG_HOME || joinOs(platform, home, '.config');
-    if (kind === 'chrome') return [joinOs(platform, config, 'google-chrome')];
-    if (kind === 'chromium') return [joinOs(platform, config, 'chromium')];
-    return [joinOs(platform, config, 'microsoft-edge')];
+}
+
+const osOf = (platform: NodeJS.Platform): Os => (platform === 'win32' || platform === 'darwin' ? platform : 'linux');
+
+function kindsFor(binary: string | null | undefined): BrowserKind[] {
+    const kind = classify(binary ?? '');
+    return kind === null ? KINDS : [kind];
 }
 
 export function defaultUserDataDirCandidates(opts: UserDataDirLookup = {}): string[] {
-    const platform = opts.platform ?? process.platform;
     const env = opts.env ?? process.env;
-    const home = opts.home ?? safeHome(env);
-    if (!home) return [];
-    const kind = classifyChromeBinary(opts.chromeBinary);
-    if (kind) return dirsForKind(kind, platform, home, env);
-    return (['chrome', 'chromium', 'edge'] as const).flatMap((item) =>
-        dirsForKind(item, platform, home, env)
-    );
+    const home = opts.home ?? homeDir(env);
+    if (home === '') return [];
+    const os = osOf(opts.platform ?? process.platform);
+    const join = os === 'win32' ? path.win32.join : path.posix.join;
+    const base = baseDir(os, home, env);
+    return kindsFor(opts.chromeBinary).map((kind) => join(base, ...DIRS[os][kind]));
+}
+
+function candidatesFor(opts: UserDataDirLookup): string[] {
+    const forced = seams.defaultUserDataDir;
+    if (forced !== undefined) return forced === false ? [] : [forced];
+    // An implicit lookup under Vitest never opens the machine's real profile.
+    if (inTest() && opts.platform === undefined && opts.home === undefined) return [];
+    return defaultUserDataDirCandidates(opts);
 }
 
 export function resolveExistingDefaultUserDataDir(opts: UserDataDirLookup = {}): string | null {
-    if (defaultDirOverride === false) return null;
-    if (typeof defaultDirOverride === 'string') {
-        return fs.existsSync(defaultDirOverride) ? defaultDirOverride : null;
-    }
-    // Implicit lookup in Vitest never opens the machine's real profile.
-    if (inTest() && opts.platform === undefined && opts.home === undefined) {
-        return null;
-    }
-    for (const dir of defaultUserDataDirCandidates(opts)) {
-        if (fs.existsSync(dir)) return dir;
-    }
-    return null;
+    return candidatesFor(opts).find((dir) => fs.existsSync(dir)) ?? null;
 }

@@ -1,42 +1,27 @@
-// ============================================
-// TEST / CI ADAPTER ONLY.
-// Not the product path. OMNI_TAB_RUNTIME=playwright.
-// ============================================
+// TEST / CI ADAPTER ONLY (OMNI_TAB_RUNTIME=playwright). Not the product path.
 
 import fs from 'node:fs';
-import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
-import { ensureDir, storagePath } from './paths';
+import { AgentTabError, sleep } from '../util';
+import { tabDir, tabFile } from './paths';
 import type { LiveSession, TabRuntime } from './types';
 
-let browserPromise: Promise<Browser> | null = null;
-
-async function getBrowser(): Promise<Browser> {
-    if (!browserPromise) {
-        browserPromise = chromium.launch({
-            headless: true,
-            args: ['--no-sandbox', '--disable-dev-shm-usage']
-        });
-    }
-    return browserPromise;
-}
+let browser: Promise<Browser> | null = null;
 
 class PlaywrightSession implements LiveSession {
-    readonly kind = 'playwright' as const;
-
     constructor(
         private readonly id: string,
         private readonly context: BrowserContext,
         private readonly page: Page
     ) {}
 
-    async evaluate<T>(expression: string): Promise<T> {
-        return this.page.evaluate(expression) as Promise<T>;
+    evaluate(expression: string): Promise<unknown> {
+        return this.page.evaluate(expression);
     }
 
     async clickSelector(selector: string): Promise<void> {
         await this.page.locator(selector).click({ timeout: 10_000 });
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await sleep(50);
     }
 
     async fillSelector(selector: string, text: string): Promise<void> {
@@ -47,61 +32,35 @@ class PlaywrightSession implements LiveSession {
         await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
     }
 
-    async screenshotPng(): Promise<Buffer> {
+    screenshotPng(): Promise<Buffer> {
         return this.page.screenshot({ type: 'png' });
     }
 
-    async title(): Promise<string> {
-        return this.page.title();
-    }
-
-    async url(): Promise<string> {
-        return this.page.url();
-    }
-
-    async bodyText(): Promise<string> {
-        return ((await this.page.locator('body').innerText().catch(() => '')) || '').slice(0, 4000);
-    }
-
     async persist(): Promise<void> {
-        ensureDir(path.dirname(storagePath(this.id)));
-        await this.context.storageState({ path: storagePath(this.id) });
+        fs.mkdirSync(tabDir(this.id), { recursive: true });
+        await this.context.storageState({ path: tabFile(this.id, 'storage.json') });
     }
 
     async close(): Promise<void> {
-        await this.page.close().catch(() => undefined);
         await this.context.close().catch(() => undefined);
     }
 }
 
-async function newSession(id: string): Promise<PlaywrightSession> {
-    const browser = await getBrowser();
-    const stored = storagePath(id);
-    const context = await browser.newContext({
-        storageState: fs.existsSync(stored) ? stored : undefined
-    });
-    const page = await context.newPage();
-    return new PlaywrightSession(id, context, page);
+async function open(id: string, url: string): Promise<LiveSession> {
+    browser ??= chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const stored = tabFile(id, 'storage.json');
+    const context = await (await browser).newContext(fs.existsSync(stored) ? { storageState: stored } : {});
+    const session = new PlaywrightSession(id, context, await context.newPage());
+    if (url !== '') await session.goto(url);
+    return session;
 }
 
 export function createPlaywrightRuntime(): TabRuntime {
     return {
         kind: 'playwright',
-        async open(id: string) {
-            return newSession(id);
-        },
-        async restore(id: string) {
-            return newSession(id);
-        },
-        async dropLive(id: string) {
-            void id;
-        },
-        async destroy(id: string) {
-            void id;
-        }
+        open,
+        bind: () => Promise.reject(new AgentTabError(400, 'tabs.bind requires runtime.ensure or runtime.attach first')),
+        dropLive: () => Promise.resolve(),
+        destroy: () => Promise.resolve()
     };
-}
-
-export function __playwrightIsAdapter(): true {
-    return true;
 }

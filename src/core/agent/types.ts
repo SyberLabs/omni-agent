@@ -1,8 +1,4 @@
-// ============================================
-// PROJECT OMNI: AGENT SURFACE — TYPES
-// A tab is a live disposable browser page + isolated session.
-// It is a live page under the caller's control, not a note or a transcript.
-// ============================================
+// A tab is a live disposable browser page with its own session, under the caller's control.
 
 export type JsonSchema = {
     type: string;
@@ -19,15 +15,12 @@ export type Affordance = {
     description: string;
     method: 'GET' | 'POST' | 'DELETE';
     path: string;
-    inputSchema: JsonSchema;
     mutates: string[];
+    inputSchema: JsonSchema;
     keyRequired: false;
 };
 
-export type PageLink = {
-    href: string;
-    text: string;
-};
+export type PageLink = { href: string; text: string };
 
 export type Actionable = {
     ref: string;
@@ -51,9 +44,12 @@ export type AgentTab = {
     updatedAt: number;
 };
 
-export type InvokeInput = Record<string, unknown>;
+/** What to act on: a snapshot ref, or a CSS selector fallback. */
+export type Target = { kind: 'ref'; ref: string } | { kind: 'selector'; selector: string };
 
-export type HandlerResult = {
-    status: number;
-    body: Record<string, unknown>;
-};
+export type PageAct =
+    | { kind: 'navigate'; url: string }
+    | { kind: 'click'; target: Target }
+    | { kind: 'type'; target: Target; text: string };
+
+export type HandlerResult = { status: number; body: Record<string, unknown> };

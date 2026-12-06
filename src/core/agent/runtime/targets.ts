@@ -1,96 +1,27 @@
-// ============================================
-// List already-open Chrome pages after runtime.attach.
-// Uses /json/list (same HTTP surface as attach). No Playwright.
-// Caller-visible rows are {id, title, url} only.
-// ============================================
+// runtime.targets: already-open pages in the attached Chrome, as {id, title, url} only.
 
-import fs from 'node:fs';
-import { AgentTabError } from '../errors';
-import { getProcessAttachHttp } from './attach';
-import { persistRoot, runtimeStatePath } from './paths';
+import { AgentTabError } from '../util';
+import { attachedHttp } from './attach';
+import { listPages, type PageTarget } from './chrome';
 
-export type AttachedPage = {
-    id: string;
-    title: string;
-    url: string;
-};
+export type AttachedPage = { id: string; title: string; url: string };
 
-export type AttachedPageRecord = AttachedPage & {
-    webSocketDebuggerUrl?: string;
-};
-
-function attachHttp(affordance: string): string {
-    const base = (getProcessAttachHttp() || process.env.OMNI_CDP_URL || '').replace(/\/$/, '');
-    if (!base) {
+function requireAttached(affordance: string): string {
+    const httpBase = attachedHttp();
+    if (httpBase === '') {
         throw new AgentTabError(400, `${affordance} requires runtime.ensure or runtime.attach first`);
     }
-    return base;
-}
-
-async function fetchList(httpBase: string): Promise<AttachedPageRecord[]> {
-    let raw: unknown;
-    try {
-        const res = await fetch(`${httpBase}/json/list`);
-        if (!res.ok) {
-            throw new AgentTabError(502, `Cannot list Chrome pages at ${httpBase}: HTTP ${res.status}`);
-        }
-        raw = await res.json();
-    } catch (error) {
-        if (error instanceof AgentTabError) throw error;
-        throw new AgentTabError(
-            502,
-            error instanceof Error ? error.message : `Cannot list Chrome pages at ${httpBase}`
-        );
-    }
-    if (!Array.isArray(raw)) {
-        throw new AgentTabError(502, 'Chrome page list was not an array');
-    }
-    const pages: AttachedPageRecord[] = [];
-    for (const item of raw) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const row = item as Record<string, unknown>;
-        if (row.type !== 'page' || typeof row.id !== 'string' || !row.id) continue;
-        pages.push({
-            id: row.id,
-            title: typeof row.title === 'string' ? row.title : '',
-            url: typeof row.url === 'string' ? row.url : '',
-            webSocketDebuggerUrl:
-                typeof row.webSocketDebuggerUrl === 'string' ? row.webSocketDebuggerUrl : undefined
-        });
-    }
-    return pages;
+    return httpBase;
 }
 
 export async function listAttachedPages(): Promise<AttachedPage[]> {
-    const records = await fetchList(attachHttp('runtime.targets'));
-    return records.map(({ id, title, url }) => ({ id, title, url }));
+    const pages = await listPages(requireAttached('runtime.targets'), 0);
+    return pages.map(({ id, title, url }) => ({ id, title, url }));
 }
 
-export async function resolveAttachedPage(targetId: string): Promise<AttachedPageRecord> {
-    const trimmed = targetId.trim();
-    if (!trimmed) {
-        throw new AgentTabError(400, 'tabs.bind requires targetId');
-    }
-    const records = await fetchList(attachHttp('tabs.bind'));
-    const page = records.find((item) => item.id === trimmed);
-    if (!page) {
-        throw new AgentTabError(404, `Target not found: ${trimmed}`);
-    }
+export async function findAttachedPage(targetId: string): Promise<PageTarget> {
+    const pages = await listPages(requireAttached('tabs.bind'), 0);
+    const page = pages.find((item) => item.id === targetId);
+    if (!page) throw new AgentTabError(404, `Target not found: ${targetId}`);
     return page;
-}
-
-export function findTabIdByTarget(targetId: string): string | null {
-    const root = persistRoot();
-    if (!fs.existsSync(root)) return null;
-    for (const id of fs.readdirSync(root)) {
-        try {
-            const state = JSON.parse(fs.readFileSync(runtimeStatePath(id), 'utf8')) as {
-                targetId?: string;
-            };
-            if (state.targetId === targetId) return id;
-        } catch {
-            // no runtime.json for this tab
-        }
-    }
-    return null;
 }
