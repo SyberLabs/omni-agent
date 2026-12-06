@@ -50,9 +50,15 @@ async function open(id: string, url: string): Promise<LiveSession> {
     browser ??= chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     const stored = tabFile(id, 'storage.json');
     const context = await (await browser).newContext(fs.existsSync(stored) ? { storageState: stored } : {});
-    const session = new PlaywrightSession(id, context, await context.newPage());
-    if (url !== '') await session.goto(url);
-    return session;
+    try {
+        const session = new PlaywrightSession(id, context, await context.newPage());
+        if (url !== '') await session.goto(url);
+        return session;
+    } catch (error) {
+        // The caller never sees this session, so close its context here.
+        await context.close().catch(() => undefined);
+        throw error;
+    }
 }
 
 export function createPlaywrightRuntime(): TabRuntime {
