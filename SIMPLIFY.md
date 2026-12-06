@@ -1,0 +1,111 @@
+# Simplicity pass (2026-12)
+
+Code LOC = `git ls-files '*.ts' '*.tsx' | xargs wc -l` (tests included; HTML fixtures, CSS, config `.mjs`, docs
+and lockfile excluded). Decision points = sum of (CCN - 1) over all functions from
+`lizard $(git ls-files '*.ts' '*.tsx') --csv`. Same commands before and after.
+
+| Metric                       | Before | After         |
+| ---------------------------- | ------ | ------------- |
+| Code LOC, all                | 8,087  | 4,329 (1.87x) |
+| Code LOC, non-test           | 4,049  | 2,441 (1.66x) |
+| Code LOC, tests and helper   | 4,038  | 1,888 (2.14x) |
+| Files counted                | 51     | 52            |
+| Decision points              | 757    | 406 (1.86x)   |
+| Functions over CC 10         | 16     | 0             |
+| Tests, CI mode (`OMNI_TAB_RUNTIME=playwright`) | 72 passed, 11 skipped | 72 passed, 8 skipped |
+| Tests, live Chrome/CDP mode  | 83 passed | 80 passed  |
+
+**Under 2x overall.** The tests halved; the product code shrank 1.66x. What is left is the frozen
+`GET /api/agent` contract (its affordance descriptions are kept word for word), three ways to reach a
+Chrome (launch, attach, bind) that the README promises, and cross-OS Chrome discovery. Cutting further
+means dropping one of those; the choices are listed under Remaining work with their sizes.
+
+The three fewer tests are the "this file does not import Playwright" checks that sat *inside* the
+skipped live suites (attach, bind, ensure). Each file's always-run availability test makes the same
+assertion, so the check still runs in both modes. The wmic/tasklist parse cases went with their parsers.
+
+## Abstractions questioned
+
+- `core/agent/index.ts` and `runtime/index.ts` barrels: **deleted** (no importers).
+- `ids.ts`, `errors.ts`: **merged** into `util.ts` with the small typed readers (`prop`, `str`, `record`)
+  that replace `as` casts on CDP and disk JSON.
+- Eight `set*ForTests` hooks spread over five modules: **collapsed** into one `runtime/seams.ts` object and
+  `resetSeams()`.
+- CDP runtime state (`attached` / `bound` / `debugPort` flag soup, read in six places): **collapsed** into a
+  `Mode` discriminated union (`launched | attached | bound`) in `runtime/state.ts`. The on-disk
+  `runtime.json` shape is unchanged, so tabs saved by older builds still restore.
+- `cdpRuntime.ts` (575 lines): **cut to 213**. `LiveSession` lost `title`/`url`/`bodyText` (one
+  `PAGE_TEXT_SOURCE` evaluate replaces them); `release()` is one exhaustive switch on `Mode`.
+- `ensure.ts` (344 lines): **cut to 107**. Launch bookkeeping is one `EnsuredChrome` record
+  (`httpBase`, `profile`, `pid`, `alive()`, `stop()`); two test getters became `__ensuredChrome()`.
+- Windows process listing (wmic, tasklist and PowerShell, with a CSV parser): **collapsed** to PowerShell
+  only. Still fails closed (409) when the list cannot be read.
+- Affordance metadata (13 hand-written objects): **collapsed** into one `SPECS` table keyed by the frozen ids;
+  discovery JSON verified identical (sorted-key dump before and after).
+- Invoke dispatcher (one 30-branch function): **collapsed** into a `HANDLERS` table over a `Handler` union
+  (`tab: false | true`) plus a `PageAct` union (`navigate | click | type`) with `Target` (`ref | selector`).
+- Route handlers: repeated guard/parse/try blocks **collapsed** into `http.ts` `handle()`.
+- JSON schemas: **compacted** with one `object(required, fields)` helper; `validateAgainstSchema` split into
+  type, enum, field and item checks.
+- `surfaceLoop.ts` HTML/script builders: **deleted** (only the loop test used them; the test now serves its
+  own small page). The shared ids and text constants stay.
+- Playwright runtime: **kept**. The README makes it the CI/test adapter, and CI runs it.
+- `guard.ts` three layers (loopback Host, Sec-Fetch-Site/Origin, JSON content type): **kept** as named
+  predicates with the same messages.
+- Tests: fifteen copies of route-calling, leak-checking, fixture-serving and Chrome-spawning code **collapsed**
+  into `src/test/agent.ts`. Every assertion was kept; repeated ones became tables (`it.each`, case lists).
+
+## Complexity hotspots (lizard CCN, before -> after)
+
+| Function                     | Before | After                                   |
+| ---------------------------- | ------ | --------------------------------------- |
+| `validateAgainstSchema`      | 31     | 3 (+ `fieldErrors`, `itemErrors`)       |
+| `invokeAffordance`           | 30     | 8 (`HANDLERS` table, `dispatch` 3)      |
+| `resolveTabRuntimeKind`      | 16     | 4 (`forced` 4, `fallback` 5)            |
+| `fetchList` (CDP pages)      | 16     | `listPages` 2                           |
+| `listWindows`                | 15     | 3                                       |
+| `killLaunched`               | 14     | `release` 6, `closeLaunched` 3          |
+| `findExistingDebugChrome`    | 14     | `findDebuggableChrome` 4                |
+| `resolveAttachHttp`          | 13     | 6                                       |
+| `parseWmicCsv`               | 12     | deleted                                 |
+| act route `POST`             | 11     | 1                                       |
+| `guardAgentRequest`          | 11     | 4                                       |
+| `applyPageAct`               | 11     | `actTab` 4                              |
+| `findChrome`                 | 11     | 4                                       |
+| `isEverydayChromeProcess`    | 11     | 7                                       |
+| `__stopEnsuredChrome`        | 11     | 4                                       |
+| `dirsForKind`                | 11     | `DIRS` table, `kindsFor` 3              |
+
+## Verified
+
+- `npx tsc --noEmit`: pass, with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
+  `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noImplicitOverride`, `useUnknownInCatchVariables`,
+  `noUnusedLocals` and `noUnusedParameters` added.
+- `npm run lint`: pass with the limits in `eslint.config.mjs` (complexity 8, depth 3, 50-line functions,
+  300-line files, 3 params, the type rules and `no-floating-promises`).
+- `OMNI_TAB_RUNTIME=playwright npx vitest run` (CI mode): 72 passed, 8 skipped (baseline 72 passed, 11 skipped).
+- `npx vitest run` with `/usr/bin/google-chrome` (live CDP: launch, attach, bind, ensure): 80 passed
+  (baseline 83 passed; see the note above the table).
+- `npm run build`: pass.
+- Discovery affordances and product block: byte-identical sorted JSON dump before and after.
+- No stray Chrome processes after the runs.
+
+## Behavior notes
+
+- `tabs.create` that fails to open now disposes the half-made tab and answers 502 (it was a raw 500 and left
+  a profile directory behind).
+- URL errors read `URL must be http(s)` (was `Only http(s) URLs are allowed`); `Invalid URL` is unchanged.
+- `runtime.json` no longer stores `pid`, `lastUrl` or `profileDir` (nothing read them back).
+- An unknown `OMNI_TAB_RUNTIME` value under Vitest now resolves to Playwright like an unset one.
+- `runtime.targets` and `tabs.bind` read the DevTools list once (no retry loop) when already attached.
+- The `/surface` client dropped the dead Citadel `/` and Garden `/garden` links and a duplicate Discover link.
+- `.claude/` is in `.gitignore`; the vendored skill was added with `git add -f`.
+
+## Remaining work
+
+- Lint ratchet (size limits only): `**/*.test.ts`, `src/test/**/*.ts`.
+- Product choices for the owner, each a one-line yes/no:
+  - Drop `scripts/chrome-debug.ts` (39 lines) and point the README at `runtime.ensure`, which does the same.
+  - Drop Windows process listing (`listWindows` + `POWERSHELL`, about 15 lines) if Windows is not a target.
+  - Drop Edge and Chromium from discovery and profile paths (about 20 lines) if only Google Chrome matters.
+  - Drop the affordance list from `/surface` (about 25 lines); `GET /api/agent` already shows it.
