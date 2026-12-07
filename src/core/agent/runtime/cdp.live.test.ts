@@ -1,4 +1,4 @@
-// Product path: real local Chrome via CDP. Skips when this machine has no Chrome/Edge; does
+// Product path: real local Chrome via CDP. Skips when this machine has no Chrome; does
 // not fall back to Playwright and call that "local".
 
 import fs from 'node:fs';

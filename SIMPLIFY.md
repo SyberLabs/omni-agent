@@ -104,8 +104,38 @@ assertion, so the check still runs in both modes. The wmic/tasklist parse cases 
 ## Remaining work
 
 - Lint ratchet (size limits only): `**/*.test.ts`, `src/test/**/*.ts`.
-- Product choices for the owner, each a one-line yes/no:
-  - Drop `scripts/chrome-debug.ts` (39 lines) and point the README at `runtime.ensure`, which does the same.
-  - Drop Windows process listing (`listWindows` + `POWERSHELL`, about 15 lines) if Windows is not a target.
-  - Drop Edge and Chromium from discovery and profile paths (about 20 lines) if only Google Chrome matters.
-  - Drop the affordance list from `/surface` (about 25 lines); `GET /api/agent` already shows it.
+- Product choices for the owner: all four were made in round 2 (below).
+
+## Round 2 (2026-12-07, owner approved "Everything listed")
+
+| Metric               | Round 2 start | Round 2 end  | vs. original                 |
+| -------------------- | ------------- | ------------ | ---------------------------- |
+| Code LOC, all        | 4,335         | 4,167 (-168) | 8,087 -> 4,167 (1.94x)       |
+| Code LOC, non-test   | 2,447         | 2,301 (-146) | 4,049 -> 2,301 (1.76x)       |
+| Decision points      | 407           | 387          | 757 -> 387 (1.96x)           |
+| Tests, CI mode       | 72 passed, 8 skipped | 71 passed, 8 skipped |                   |
+| Tests, live Chrome   | 80 passed     | 79 passed    |                              |
+
+(Round 2 starts at 4,335, not 4,329: the follow-up commit `7742f22` added 6 lines.)
+
+- **Deleted `scripts/chrome-debug.ts`** (39 lines), the `chrome:debug` npm script, its README section and the
+  "Optional companion" sentence in the `runtime.ensure` description; dropped the `tsx` dev dependency it alone used.
+- **Deleted the Windows process listing** (`listWindows`, the PowerShell query, `.exe` and quoted-path parsing).
+  On Windows `runtime.ensure` now cannot read the process list and fails closed (409) unless a debuggable Chrome
+  is already up; the README says to use `runtime.attach` there. The Windows profile path went with it (unreachable).
+- **Deleted Edge and Chromium support**: discovery paths, PATH names, process names, and profile-directory kinds.
+  Google Chrome is the only browser (Linux and macOS paths, plus `chrome.exe` for `tabs.create` on Windows).
+  `userDataDir.ts` is now one `defaultUserDataDir()` instead of a per-OS, per-browser table.
+- **Deleted the affordance list on `/surface`**; the page keeps live tabs, the loop control and the
+  `GET /api/agent` link.
+- Sweep: inlined the one-caller `resolveEnsureProfile`; no other unused exports.
+- Contract: affordance ids, schemas and snapshot shape are unchanged. The `runtime.ensure` description text
+  changed (no "Chrome/Chromium/Edge", no `npm run chrome:debug`), and the 503 message now reads
+  `No local Chrome found`.
+- Tests removed with the features: Windows/Edge/Chromium profile-path cases (one test merged away) and the
+  Windows/Edge process fixtures (replaced by Linux Chrome fixtures; the fail-closed test still runs).
+- Removed URLs: none. Archive: none needed (each cut is a few files' worth; restore by reverting the round-2 commit).
+- Verified: `npm run typecheck`, `npm run lint`, `OMNI_TAB_RUNTIME=playwright npx vitest run` (71 passed, 8 skipped),
+  `npx vitest run` with `/usr/bin/google-chrome` (79 passed), `npm run build`.
+- Known gap (pre-existing, not fixed): on macOS `ps` prints `/Applications/Google Chrome.app/...` unquoted, so the
+  parsed name is `Google` and an open everyday Chrome may go unnoticed by `runtime.ensure`.

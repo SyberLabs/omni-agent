@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const proc = (pid: number, name: string, command: string): ChromeProcess => ({ pid, name, command });
-const WIN_CHROME = '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"';
+const LINUX_CHROME = '/opt/google/chrome/chrome';
 
 /** Counts how often ensure looks for a Chrome binary; it finds none. */
 function countLocates(): () => number {
@@ -32,12 +32,10 @@ describe('everyday Chrome process matching', () => {
         expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
     });
 
-    it('matches Windows chrome.exe / msedge.exe and Linux / macOS browser binaries', () => {
+    it('matches Linux and macOS Google Chrome binaries', () => {
         const everyday = [
-            proc(11, 'chrome.exe', WIN_CHROME),
-            proc(12, 'msedge.exe', '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"'),
-            proc(13, 'chrome', '/opt/google/chrome/chrome'),
-            proc(14, 'chromium', '/usr/bin/chromium --enable-crashpad'),
+            proc(13, 'chrome', LINUX_CHROME),
+            proc(14, 'google-chrome', '/usr/bin/google-chrome --enable-crashpad'),
             proc(15, 'Google Chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         ];
         for (const item of everyday) expect(isEverydayChromeProcess(item), item.command).toBe(true);
@@ -49,7 +47,7 @@ describe('everyday Chrome process matching', () => {
             proc(22, 'chrome', '/home/runner/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome --headless'),
             proc(24, 'cursor', '/usr/share/cursor/cursor --type=zygote'),
             proc(25, 'chrome', '/home/runner/app/node_modules/playwright-core/.local-browsers/chromium-1200/chrome-linux64/chrome'),
-            proc(26, 'msedgewebview2.exe', 'C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\msedgewebview2.exe')
+            proc(26, 'chromium', '/usr/bin/chromium')
         ];
         for (const item of ignored) expect(isEverydayChromeProcess(item), item.command).toBe(false);
         const debugProfile = '/tmp/omni-chrome-debug-vitest-1';
@@ -58,15 +56,15 @@ describe('everyday Chrome process matching', () => {
         expect(isEverydayChromeProcess(proc(27, 'google-chrome-s', '/usr/bin/google-chrome-stable'))).toBe(true);
     });
 
-    it('lists OS processes without throwing (Linux CI / Windows)', () => {
+    it('lists OS processes without throwing (Linux CI)', () => {
         const listed = listOsProcesses();
         expect(Array.isArray(listed)).toBe(true);
         expect(listed.every((item) => Number.isInteger(item.pid) && item.pid > 0)).toBe(true);
         expect(hasEverydayChrome()).toBe(listed.some((item) => isEverydayChromeProcess(item)));
     });
 
-    it('treats a fixture chrome.exe list as everyday Chrome and fails ensure closed', async () => {
-        seams.listProcesses = () => [proc(4400, 'chrome.exe', WIN_CHROME)];
+    it('treats a fixture Chrome list as everyday Chrome and fails ensure closed', async () => {
+        seams.listProcesses = () => [proc(4400, 'chrome', LINUX_CHROME)];
         const locates = countLocates();
         await rejection(ensureRuntime(), 409);
         expect(locates()).toBe(0);
@@ -91,9 +89,9 @@ describe('everyday Chrome process matching', () => {
     });
 
     it('parses Linux ps listings', () => {
-        expect(parsePsPidArgs('  101 /opt/google/chrome/chrome\n  102 /usr/bin/chromium --type=gpu-process')).toEqual([
+        expect(parsePsPidArgs('  101 /opt/google/chrome/chrome\n  102 /usr/bin/google-chrome --type=gpu-process')).toEqual([
             { pid: 101, name: 'chrome', command: '/opt/google/chrome/chrome' },
-            { pid: 102, name: 'chromium', command: '/usr/bin/chromium --type=gpu-process' }
+            { pid: 102, name: 'google-chrome', command: '/usr/bin/google-chrome --type=gpu-process' }
         ]);
     });
 });

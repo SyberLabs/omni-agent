@@ -69,10 +69,10 @@ describe('runtime.ensure', () => {
         if (alreadyDebug) return;
 
         const message = await rejection(ensureRuntime(), 503);
-        expect(message).toMatch(/No local Chrome\/Chromium\/Edge found/i);
+        expect(message).toMatch(/No local Chrome found/i);
         expect(message).not.toMatch(/already open|not debuggable/i);
         expect(message).not.toMatch(/cdpUrl|port must/i);
-        expectClean(await api.invoke('runtime.ensure'), 503, /No local Chrome\/Chromium\/Edge found/i);
+        expectClean(await api.invoke('runtime.ensure'), 503, /No local Chrome found/i);
     });
 
     it('fails closed with 409 when everyday Chrome is open and nothing is attachable', async () => {

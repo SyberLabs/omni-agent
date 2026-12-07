@@ -15,18 +15,13 @@ import { seams } from './seams';
 import type { EnsuredChrome, LaunchProfile } from './types';
 import { resolveExistingDefaultUserDataDir } from './userDataDir';
 
-export const DEFAULT_DEBUG_PORT = 9222;
+const DEFAULT_DEBUG_PORT = 9222;
 
 export type EnsureResult = { attached: true; launched: boolean; tabRuntime: 'cdp'; disposeCloses: 'omni-target' };
 
 let ensured: EnsuredChrome | null = null;
 
 export const debugChromeProfile = (): string => omniDir(process.env.OMNI_CHROME_DEBUG_PROFILE, 'chrome-debug');
-
-export function resolveEnsureProfile(chrome: string): LaunchProfile {
-    const existing = resolveExistingDefaultUserDataDir({ chromeBinary: chrome });
-    return existing === null ? { dir: debugChromeProfile(), kind: 'debug' } : { dir: existing, kind: 'default' };
-}
 
 /** The well-known debug port, or null in tests (ephemeral ports keep parallel files apart). */
 function configuredPort(): number | null {
@@ -56,7 +51,8 @@ async function findDebuggableChrome(): Promise<string | null> {
 }
 
 async function launchDebugChrome(chrome: string): Promise<EnsuredChrome> {
-    const profile = resolveEnsureProfile(chrome);
+    const existing = resolveExistingDefaultUserDataDir();
+    const profile: LaunchProfile = existing === null ? { dir: debugChromeProfile(), kind: 'debug' } : { dir: existing, kind: 'default' };
     // Only the dedicated debug profile: never clear locks on the user's default profile.
     if (profile.kind === 'debug') {
         fs.mkdirSync(profile.dir, { recursive: true });
@@ -82,7 +78,7 @@ export async function ensureRuntime(): Promise<EnsureResult> {
     if (hasEverydayChrome({ excludePids, debugProfile: debugChromeProfile() })) {
         throw new AgentTabError(
             409,
-            'Everyday Chrome/Chromium/Edge is already open and is not debuggable. ' +
+            'Everyday Chrome is already open and is not debuggable. ' +
                 'Quit it, or restart it with remote debugging, then retry runtime.ensure. ' +
                 'OmniOS will not launch a second Chrome on top of yours.'
         );

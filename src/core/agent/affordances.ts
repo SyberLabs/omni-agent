@@ -41,13 +41,13 @@ const SPECS: Record<FrozenAffordanceId, Spec> = {
     'runtime.ensure': {
         description:
             'Make a debuggable Chrome available and attach. Empty input. Reuses an already-open ' +
-            'debug Chrome if one is up. If everyday Chrome/Chromium/Edge is already open and is ' +
+            'debug Chrome if one is up. If everyday Chrome is already open and is ' +
             'not debuggable, this fails closed — it will not launch a second Chrome. If Chrome is ' +
             'quit, launches your Chrome (your profile) with remote debugging. Falls back to a ' +
             'dedicated .omni/chrome-debug profile only when there is no default profile (CI / no ' +
             'home). After this call, runtime.targets / tabs.bind / tabs.create work without a ' +
             'separate runtime.attach. tabs.dispose never quits that Chrome — an ensure-launched ' +
-            'process stays up after the last tab. Optional companion: npm run chrome:debug.',
+            'process stays up after the last tab.',
         method: 'POST', path: AGENT, mutates: ['runtime']
     },
     'runtime.attach': {

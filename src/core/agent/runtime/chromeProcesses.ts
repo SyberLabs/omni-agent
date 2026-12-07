@@ -1,61 +1,33 @@
-// Is an everyday Chrome/Chromium/Edge running that is not ours? runtime.ensure then fails
-// closed instead of launching a second Chrome on the same profile. Never kills Chrome.
+// Is an everyday Google Chrome running that is not ours? runtime.ensure then fails closed
+// instead of launching a second Chrome on the same profile. Never kills Chrome. Linux reads
+// /proc, macOS runs ps; anywhere the list cannot be read (Windows) counts as "running".
 
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
-import { prop, str } from '../util';
 import { seams } from './seams';
 import type { ChromeProcess } from './types';
 
 export type EverydayChromeOptions = { excludePids?: number[]; debugProfile?: string };
 
-const BROWSER_NAMES = new Set([
-    'chrome',
-    'chromium',
-    'chromium-browser',
-    'google-chrome',
-    'google-chrome-stable',
-    'google-chrome-beta',
-    'google-chrome-unstable',
-    'google-chrome-dev',
-    'msedge',
-    'microsoft-edge',
-    'microsoft-edge-stable',
-    'microsoft-edge-beta',
-    'microsoft-edge-dev'
-]);
+const BROWSER_NAMES = new Set(['chrome', 'google-chrome', 'google-chrome-stable', 'google-chrome-beta', 'google-chrome-unstable', 'google-chrome-dev']);
 
-const POWERSHELL =
-    'powershell -NoProfile -NonInteractive -Command ' +
-    '"Get-CimInstance Win32_Process | ' +
-    "Where-Object { $_.Name -match 'chrome|msedge|chromium' } | " +
-    'Select-Object ProcessId,Name,ExecutablePath,CommandLine | ' +
-    'ConvertTo-Json -Compress"';
+const basename = (file: string): string => file.split('/').pop() ?? '';
 
-const normalize = (value: string): string => value.replace(/\\/g, '/').toLowerCase();
-const basename = (file: string): string => file.replace(/\\/g, '/').split('/').pop() ?? '';
-
-function firstToken(command: string): string {
-    const trimmed = command.trim();
-    if (!trimmed.startsWith('"')) return trimmed.split(/\s+/, 1)[0] ?? '';
-    const end = trimmed.indexOf('"', 1);
-    return end > 0 ? trimmed.slice(1, end) : trimmed;
-}
+const firstToken = (command: string): string => command.trim().split(/\s+/, 1)[0] ?? '';
 
 function isBrowserName(raw: string): boolean {
-    const name = basename(raw).trim().toLowerCase().replace(/\.exe$/, '');
-    if (BROWSER_NAMES.has(name)) return true;
-    return /^(google chrome|microsoft edge)( |$)/.test(name) && !name.includes('helper');
+    const name = basename(raw).trim().toLowerCase();
+    return BROWSER_NAMES.has(name) || name === 'google chrome';
 }
 
 const isPlaywright = (hay: string): boolean =>
-    /ms-playwright|playwright-core|(^|\/)playwright($|\/|-)/.test(normalize(hay));
+    /ms-playwright|playwright-core|(^|\/)playwright($|\/|-)/.test(hay.toLowerCase());
 
 const isHelper = (proc: ChromeProcess): boolean =>
     /(^|\s)--type=/.test(proc.command) || /helper|crashpad|headless[_-]?shell/i.test(proc.name);
 
 const usesProfile = (command: string, profile: string | undefined): boolean =>
-    profile !== undefined && profile !== '' && normalize(command).includes(normalize(profile));
+    profile !== undefined && profile !== '' && command.includes(profile);
 
 export function isEverydayChromeProcess(proc: ChromeProcess, options: EverydayChromeOptions = {}): boolean {
     if (options.excludePids?.includes(proc.pid) === true) return false;
@@ -76,16 +48,7 @@ export function parsePsPidArgs(text: string): ChromeProcess[] {
 }
 
 const run = (command: string): string =>
-    execSync(command, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000, windowsHide: true });
-
-function listWindows(): ChromeProcess[] {
-    const json = run(POWERSHELL).trim();
-    const parsed: unknown = json === '' ? [] : JSON.parse(json);
-    return (Array.isArray(parsed) ? parsed : [parsed]).flatMap((item: unknown) => {
-        const command = str(item, 'CommandLine') || str(item, 'ExecutablePath') || str(item, 'Name');
-        return row(Number(prop(item, 'ProcessId')), str(item, 'Name').trim(), command);
-    });
-}
+    execSync(command, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 });
 
 function listProc(): ChromeProcess[] | null {
     let entries: string[];
@@ -118,7 +81,6 @@ function listPs(): ChromeProcess[] {
 
 export function listOsProcesses(): ChromeProcess[] {
     if (seams.listProcesses) return seams.listProcesses();
-    if (process.platform === 'win32') return listWindows();
     return (process.platform === 'linux' ? listProc() : null) ?? listPs();
 }
 

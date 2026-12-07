@@ -1,12 +1,12 @@
 'use client';
 
-// The human view of the surface: live tabs and named affordances. No API key.
+// The human view of the surface: live tabs. GET /api/agent lists the affordances. No API key.
 
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import Image from 'next/image';
-import type { Actionable, Affordance, AgentTab } from '@/core/agent/types';
+import type { Actionable, AgentTab } from '@/core/agent/types';
 
-type Surface = { affordances: Affordance[]; keyRequired: boolean; tabs: AgentTab[] };
+type Surface = { keyRequired: boolean; tabs: AgentTab[] };
 type Act = (tabId: string, affordance: string, input: Record<string, string>) => void;
 
 const FIXTURE = '/agent-fixture.html';
@@ -32,10 +32,8 @@ async function loadSurface(): Promise<Surface> {
     const [discovery, listed] = await Promise.all([call('/api/agent'), call('/api/agent/tabs')]);
     const field = (value: unknown, key: string): unknown =>
         typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
-    const affordances: unknown = field(discovery, 'affordances');
     const tabs: unknown = field(listed, 'tabs');
     return {
-        affordances: Array.isArray(affordances) ? affordances : [],
         keyRequired: field(discovery, 'keyRequired') !== false,
         tabs: Array.isArray(tabs) ? tabs : []
     };
@@ -60,30 +58,6 @@ function Header({ keyless }: { keyless: boolean }): ReactElement {
                 </p>
             </div>
         </header>
-    );
-}
-
-function AffordanceList({ affordances }: { affordances: Affordance[] }): ReactElement {
-    return (
-        <section>
-            <h2 className="text-sm font-medium mb-3">Affordances</h2>
-            <ul className="space-y-2">
-                {affordances.map((affordance) => (
-                    <li key={affordance.id} className={`${CARD} px-3 py-2`}>
-                        <div className="flex items-baseline justify-between gap-3">
-                            <code className="text-xs text-[var(--citadel-secondary)]">{affordance.id}</code>
-                            <span className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                                {affordance.method} {affordance.path}
-                            </span>
-                        </div>
-                        <p className="text-sm text-[var(--text-secondary)] mt-1">{affordance.description}</p>
-                        <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                            mutates: {affordance.mutates.length > 0 ? affordance.mutates.join(', ') : 'none'}
-                        </p>
-                    </li>
-                ))}
-            </ul>
-        </section>
     );
 }
 
@@ -169,7 +143,7 @@ function OpenForm({ busy, open }: { busy: boolean; open: (url: string) => void }
 }
 
 export default function SurfaceClient(): ReactElement {
-    const [surface, setSurface] = useState<Surface>({ affordances: [], keyRequired: true, tabs: [] });
+    const [surface, setSurface] = useState<Surface>({ keyRequired: true, tabs: [] });
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const failed = (err: unknown): void => setError(err instanceof Error ? err.message : 'Request failed');
@@ -195,8 +169,7 @@ export default function SurfaceClient(): ReactElement {
             {error !== null && (
                 <div className="mx-6 mt-4 text-sm text-[var(--truth-red)] border border-[var(--truth-red)]/40 rounded-md px-3 py-2">{error}</div>
             )}
-            <main className="grid gap-8 lg:grid-cols-2 px-6 py-6">
-                <AffordanceList affordances={surface.affordances} />
+            <main className="px-6 py-6 max-w-3xl">
                 <section>
                     <h2 className="text-sm font-medium mb-3">Live tabs</h2>
                     <OpenForm busy={busy} open={(url) => run(() => post('/api/agent/tabs', { url }))} />

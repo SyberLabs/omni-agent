@@ -6,26 +6,20 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { importsOf } from '@/test/agent';
 import { resetSeams, seams } from './seams';
-import { defaultUserDataDirCandidates, resolveExistingDefaultUserDataDir, type UserDataDirLookup } from './userDataDir';
+import { defaultUserDataDir, resolveExistingDefaultUserDataDir, type UserDataDirLookup } from './userDataDir';
 
 afterEach(() => {
     resetSeams();
 });
 
-const WIN = { platform: 'win32', home: 'C:\\Users\\sam' } as const;
-const WIN_LOCAL = { ...WIN, env: { LOCALAPPDATA: 'C:\\Users\\sam\\AppData\\Local' } };
 const MAC = { platform: 'darwin', home: '/Users/sam', env: {} } as const;
 const LINUX = { platform: 'linux', home: '/home/sam', env: {} } as const;
-const LINUX_CHROME = { platform: 'linux', env: {}, chromeBinary: '/usr/bin/google-chrome' } as const;
+const LINUX_CHROME = { platform: 'linux', env: {} } as const;
 
-const CASES: Array<[UserDataDirLookup, string[]]> = [
-    [{ ...WIN_LOCAL, chromeBinary: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' }, ['C:\\Users\\sam\\AppData\\Local\\Google\\Chrome\\User Data']],
-    [{ ...WIN_LOCAL, chromeBinary: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' }, ['C:\\Users\\sam\\AppData\\Local\\Microsoft\\Edge\\User Data']],
-    [{ ...MAC, chromeBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }, ['/Users/sam/Library/Application Support/Google Chrome']],
-    [{ ...MAC, chromeBinary: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' }, ['/Users/sam/Library/Application Support/Microsoft Edge']],
-    [{ ...LINUX, chromeBinary: '/usr/bin/google-chrome' }, ['/home/sam/.config/google-chrome']],
-    [{ ...LINUX, env: { XDG_CONFIG_HOME: '/home/sam/.xdg' }, chromeBinary: '/usr/bin/chromium' }, ['/home/sam/.xdg/chromium']],
-    [{ ...LINUX, chromeBinary: '/usr/bin/microsoft-edge' }, ['/home/sam/.config/microsoft-edge']]
+const CASES: Array<[UserDataDirLookup, string]> = [
+    [MAC, '/Users/sam/Library/Application Support/Google Chrome'],
+    [LINUX, '/home/sam/.config/google-chrome'],
+    [{ ...LINUX, env: { XDG_CONFIG_HOME: '/home/sam/.xdg' } }, '/home/sam/.xdg/google-chrome']
 ];
 
 describe('default Chrome user-data-dir', () => {
@@ -33,25 +27,12 @@ describe('default Chrome user-data-dir', () => {
         expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
     });
 
-    it('returns Windows / macOS / Linux real profile paths for Chrome, Chromium, and Edge', () => {
-        for (const [lookup, expected] of CASES) expect(defaultUserDataDirCandidates(lookup)).toEqual(expected);
-    });
-
-    it('falls back to LOCALAPPDATA / XDG / home when env is thin, and lists chrome then chromium then edge', () => {
-        expect(defaultUserDataDirCandidates({ ...WIN, env: {}, chromeBinary: null })).toEqual([
-            'C:\\Users\\sam\\AppData\\Local\\Google\\Chrome\\User Data',
-            'C:\\Users\\sam\\AppData\\Local\\Chromium\\User Data',
-            'C:\\Users\\sam\\AppData\\Local\\Microsoft\\Edge\\User Data'
-        ]);
-        expect(defaultUserDataDirCandidates({ ...LINUX, chromeBinary: null })).toEqual([
-            '/home/sam/.config/google-chrome',
-            '/home/sam/.config/chromium',
-            '/home/sam/.config/microsoft-edge'
-        ]);
+    it('returns the macOS / Linux Google Chrome profile path, honouring XDG_CONFIG_HOME', () => {
+        for (const [lookup, expected] of CASES) expect(defaultUserDataDir(lookup)).toBe(expected);
     });
 
     it('returns no default profile when home is missing (CI / no user-data-dir)', () => {
-        expect(defaultUserDataDirCandidates({ ...LINUX_CHROME, home: '' })).toEqual([]);
+        expect(defaultUserDataDir({ ...LINUX_CHROME, home: '' })).toBeNull();
         expect(resolveExistingDefaultUserDataDir({ ...LINUX_CHROME, home: '' })).toBeNull();
     });
 
@@ -70,7 +51,7 @@ describe('default Chrome user-data-dir', () => {
 
     it('implicit test lookup never opens the machine default profile', () => {
         expect(resolveExistingDefaultUserDataDir()).toBeNull();
-        expect(resolveExistingDefaultUserDataDir({ chromeBinary: '/usr/bin/google-chrome' })).toBeNull();
+        expect(resolveExistingDefaultUserDataDir({ env: {} })).toBeNull();
     });
 
     it('test hook can force an existing default dir or force no default profile', () => {

@@ -37,7 +37,6 @@ describe('product entry is the agent surface', () => {
         matchesAll(readme, [
             /^## Open a debuggable Chrome/m,
             /runtime\.ensure/,
-            /npm run chrome:debug/,
             /do not need to remember|--remote-debugging-port for the agent/,
             /runtime\.attach/,
             /cdpUrl|port/,

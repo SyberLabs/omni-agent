@@ -1,4 +1,4 @@
-// Find a real Chrome / Chromium / Edge and talk to its DevTools HTTP endpoint.
+// Find the local Google Chrome and talk to its DevTools HTTP endpoint.
 // Never treat Playwright's downloaded Chromium as the product browser.
 
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
@@ -15,16 +15,10 @@ const CANDIDATES = [
     '/usr/bin/google-chrome-stable',
     '/usr/bin/google-chrome',
     '/opt/google/chrome/chrome',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/chromium',
-    '/usr/bin/microsoft-edge-stable',
-    '/usr/bin/microsoft-edge',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 ];
-const ON_PATH = ['google-chrome', 'google-chrome-stable', 'chromium-browser', 'chromium', 'microsoft-edge', 'msedge'];
+const ON_PATH = ['google-chrome', 'google-chrome-stable'];
 
 const usable = (file: string | undefined): file is string =>
     file !== undefined && file !== '' && fs.existsSync(file) && !file.includes('playwright');
@@ -49,7 +43,7 @@ export function requireChrome(): string {
     if (chrome !== null) return chrome;
     throw new AgentTabError(
         503,
-        'No local Chrome/Chromium/Edge found. Install Chrome or set OMNI_CHROME_PATH. ' +
+        'No local Chrome found. Install Google Chrome or set OMNI_CHROME_PATH. ' +
             'Playwright is not the product runtime (OMNI_TAB_RUNTIME=playwright is test/CI only).'
     );
 }
