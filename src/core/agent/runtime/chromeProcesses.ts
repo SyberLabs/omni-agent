@@ -4,8 +4,7 @@
 
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
-import { seams } from './seams';
-import type { ChromeProcess } from './types';
+import { seams, type ChromeProcess } from './types';
 
 export type EverydayChromeOptions = { excludePids?: number[]; debugProfile?: string };
 

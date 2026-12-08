@@ -7,13 +7,11 @@ import fs from 'node:fs';
 import { createServer } from 'node:net';
 import { AgentTabError, removeDir } from '../util';
 import { attachRuntime, clearProcessAttachHttp, getProcessAttachHttp } from './attach';
-import { browserSocket, chromeArgs, clearLocks, freePort, isRunning, launchChrome, requireChrome, stopChrome } from './chrome';
+import { browserSocket, chromeArgs, clearLocks, freePort, isRunning, launchChrome, requireChrome, resolveExistingDefaultUserDataDir, stopChrome } from './chrome';
 import { hasEverydayChrome } from './chromeProcesses';
-import { inTest, omniDir } from './paths';
+import { inTest, omniDir } from './state';
 import { clearTabRuntimeCache } from './resolve';
-import { seams } from './seams';
-import type { EnsuredChrome, LaunchProfile } from './types';
-import { resolveExistingDefaultUserDataDir } from './userDataDir';
+import { seams, type EnsuredChrome, type LaunchProfile } from './types';
 
 const DEFAULT_DEBUG_PORT = 9222;
 

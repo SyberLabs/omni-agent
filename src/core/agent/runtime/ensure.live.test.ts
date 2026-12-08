@@ -12,7 +12,7 @@ import { findChrome, freePort } from './chrome';
 import { hasEverydayChrome } from './chromeProcesses';
 import { createCdpRuntime } from './cdpRuntime';
 import { __ensuredChrome, __stopEnsuredChrome } from './ensure';
-import { resetSeams, seams } from './seams';
+import { resetSeams, seams } from './types';
 
 const chrome = findChrome();
 const runLiveEnsure = chrome !== null && process.env.OMNI_TAB_RUNTIME !== 'playwright';

@@ -5,12 +5,10 @@
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { AgentTabError, prop, removeDir, sleep, str } from '../util';
-import { attachedHttp } from './attach';
+import { attachedHttp, findAttachedPage } from './attach';
 import { CdpClient } from './cdpClient';
 import { browserSocket, chromeArgs, clearLocks, exited, freePort, launchChrome, listPages, requireChrome, stopChrome } from './chrome';
-import { profileDir } from './paths';
-import { readMode, writeMode, type Mode } from './state';
-import { findAttachedPage } from './targets';
+import { profileDir, readMode, writeMode, type Mode } from './state';
 import type { LiveSession, TabRuntime } from './types';
 
 const CLICK = (selector: string): string =>
@@ -30,53 +28,56 @@ const FILL = (selector: string, text: string): string =>
 /** Chrome processes this runtime launched, one disposable profile per tab. */
 const procs = new Map<string, ChildProcess>();
 
-class CdpSession implements LiveSession {
-    constructor(private readonly cdp: CdpClient) {}
+async function evaluate(cdp: CdpClient, expression: string): Promise<unknown> {
+    const result = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    const failure = prop(result, 'exceptionDetails');
+    if (failure !== undefined) {
+        const description = str(prop(failure, 'exception'), 'description');
+        throw new AgentTabError(400, description || str(failure, 'text') || 'Page evaluation failed');
+    }
+    return prop(prop(result, 'result'), 'value');
+}
 
-    async evaluate(expression: string): Promise<unknown> {
-        const params = { expression, returnByValue: true, awaitPromise: true };
-        const result = await this.cdp.send('Runtime.evaluate', params);
-        const failure = prop(result, 'exceptionDetails');
-        if (failure !== undefined) {
-            const description = str(prop(failure, 'exception'), 'description');
-            throw new AgentTabError(400, description || str(failure, 'text') || 'Page evaluation failed');
+function cdpSession(cdp: CdpClient): LiveSession {
+    return {
+        evaluate: (expression) => evaluate(cdp, expression),
+        async clickSelector(selector) {
+            const loaded = cdp.once('Page.loadEventFired', 8_000).catch(() => undefined);
+            const result = await evaluate(cdp, CLICK(selector));
+            if (result === 'missing') throw new AgentTabError(400, `No element for selector: ${selector}`);
+            if (result === 'nav') await loaded;
+            await sleep(result === 'nav' ? 250 : 80);
+        },
+        async fillSelector(selector, text) {
+            const found = await evaluate(cdp, FILL(selector, text));
+            if (found !== true) throw new AgentTabError(400, `No element for selector: ${selector}`);
+        },
+        async goto(url) {
+            const loaded = cdp.once('Page.loadEventFired', 20_000).catch(() => undefined);
+            await cdp.send('Page.navigate', { url });
+            await loaded;
+            await sleep(50);
+        },
+        async screenshotPng() {
+            const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+            return Buffer.from(str(shot, 'data'), 'base64');
+        },
+        // Chrome keeps cookies in the tab's profile itself.
+        persist: () => Promise.resolve(),
+        close() {
+            cdp.close();
+            return Promise.resolve();
         }
-        return prop(prop(result, 'result'), 'value');
-    }
+    };
+}
 
-    async clickSelector(selector: string): Promise<void> {
-        const loaded = this.cdp.once('Page.loadEventFired', 8_000).catch(() => undefined);
-        const result = await this.evaluate(CLICK(selector));
-        if (result === 'missing') throw new AgentTabError(400, `No element for selector: ${selector}`);
-        if (result === 'nav') await loaded;
-        await sleep(result === 'nav' ? 250 : 80);
-    }
-
-    async fillSelector(selector: string, text: string): Promise<void> {
-        const found = await this.evaluate(FILL(selector, text));
-        if (found !== true) throw new AgentTabError(400, `No element for selector: ${selector}`);
-    }
-
-    async goto(url: string): Promise<void> {
-        const loaded = this.cdp.once('Page.loadEventFired', 20_000).catch(() => undefined);
-        await this.cdp.send('Page.navigate', { url });
-        await loaded;
-        await sleep(50);
-    }
-
-    async screenshotPng(): Promise<Buffer> {
-        const shot = await this.cdp.send('Page.captureScreenshot', { format: 'png' });
-        return Buffer.from(str(shot, 'data'), 'base64');
-    }
-
-    /** Chrome keeps cookies in the tab's profile itself. */
-    persist(): Promise<void> {
-        return Promise.resolve();
-    }
-
-    close(): Promise<void> {
-        this.cdp.close();
-        return Promise.resolve();
+/** Run `work` on a browser-level CDP connection to `httpBase`, then close it. */
+async function withBrowser<T>(httpBase: string, timeoutMs: number, work: (browser: CdpClient) => Promise<T>): Promise<T> {
+    const browser = await CdpClient.connect(await browserSocket(httpBase, timeoutMs));
+    try {
+        return await work(browser);
+    } finally {
+        browser.close();
     }
 }
 
@@ -114,12 +115,12 @@ async function launch(id: string): Promise<CdpClient> {
 
 /** A new page in its own BrowserContext inside the attached Chrome. */
 async function newTarget(id: string, attachHttp: string): Promise<CdpClient> {
-    const browser = await CdpClient.connect(await browserSocket(attachHttp, 15_000));
-    const browserContextId = str(await browser.send('Target.createBrowserContext'), 'browserContextId');
-    const created = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId });
-    const targetId = str(created, 'targetId');
-    await browser.send('Target.attachToTarget', { targetId, flatten: true });
-    browser.close();
+    const { targetId, browserContextId } = await withBrowser(attachHttp, 15_000, async (browser) => {
+        const contextId = str(await browser.send('Target.createBrowserContext'), 'browserContextId');
+        const target = str(await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: contextId }), 'targetId');
+        await browser.send('Target.attachToTarget', { targetId: target, flatten: true });
+        return { targetId: target, browserContextId: contextId };
+    });
     const page = (await listPages(attachHttp, 15_000)).find((item) => item.id === targetId && item.ws !== '');
     if (!page) throw new AgentTabError(502, 'Attached Chrome has no page websocket');
     writeMode(id, { kind: 'attached', attachHttp, targetId, browserContextId });
@@ -143,26 +144,15 @@ async function connectTab(id: string, mode: Mode | null): Promise<CdpClient> {
 }
 
 async function closeTarget(mode: Extract<Mode, { kind: 'attached' }>): Promise<void> {
-    try {
-        const browser = await CdpClient.connect(await browserSocket(mode.attachHttp, 800));
+    await withBrowser(mode.attachHttp, 800, async (browser) => {
         await browser.send('Target.closeTarget', { targetId: mode.targetId }).catch(() => undefined);
-        const context = { browserContextId: mode.browserContextId };
-        await browser.send('Target.disposeBrowserContext', context).catch(() => undefined);
-        browser.close();
-    } catch {
-        // the user's Chrome is already gone
-    }
+        await browser.send('Target.disposeBrowserContext', { browserContextId: mode.browserContextId }).catch(() => undefined);
+    }).catch(() => undefined); // the user's Chrome is already gone
 }
 
 /** Close a disposable Chrome we launched, letting it flush cookies to its profile first. */
 async function closeLaunched(port: number, proc: ChildProcess | undefined): Promise<void> {
-    try {
-        const browser = await CdpClient.connect(await browserSocket(`http://127.0.0.1:${port}`, 800));
-        await browser.send('Browser.close').catch(() => undefined);
-        browser.close();
-    } catch {
-        // already gone
-    }
+    await withBrowser(`http://127.0.0.1:${port}`, 800, (browser) => browser.send('Browser.close')).catch(() => undefined);
     if (!proc) return sleep(600);
     await exited(proc, 2500);
     await stopChrome(proc, 800);
@@ -190,7 +180,7 @@ export function createCdpRuntime(): TabRuntime {
         kind: 'cdp',
         async open(id, url) {
             const mode = readMode(id);
-            const session = new CdpSession(await connectTab(id, mode));
+            const session = cdpSession(await connectTab(id, mode));
             // A bound page stays where the user left it.
             if (url !== '' && mode?.kind !== 'bound') await session.goto(url);
             return session;
@@ -198,7 +188,7 @@ export function createCdpRuntime(): TabRuntime {
         async bind(id, targetId) {
             const page = await findAttachedPage(targetId);
             if (page.ws === '') throw new AgentTabError(502, 'Attached page has no DevTools websocket');
-            const session = new CdpSession(await connect(page.ws));
+            const session = cdpSession(await connect(page.ws));
             writeMode(id, { kind: 'bound', attachHttp: attachedHttp(), targetId: page.id });
             return session;
         },

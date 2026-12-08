@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { api, expectClean, expectNoLeak, importsOf, mockCdp, OPEN_PAGE, rejection, type Server } from '@/test/agent';
+import { api, expectClean, expectNoLeak, mockCdp, OPEN_PAGE, rejection, type Server } from '@/test/agent';
 import { __resetAgentTabs } from '../browserTabs';
 import { clearProcessAttachHttp } from './attach';
 import { __ensuredChrome, __stopEnsuredChrome, debugChromeProfile, ensureRuntime } from './ensure';
-import { resetSeams, seams } from './seams';
+import { resetSeams, seams } from './types';
 
 const LEAKY = /cdpUrl|9222|BrowserContext|user-data-dir|\.omni|profile/i;
 const EXPECTED_TARGETS = [{ id: OPEN_PAGE.id, title: OPEN_PAGE.title, url: OPEN_PAGE.url }];
@@ -58,10 +58,6 @@ async function expectLaunched(): Promise<void> {
 }
 
 describe('runtime.ensure', () => {
-    it('this file does not import Playwright', () => {
-        expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
-    });
-
     it('fails clean with 503 when no Chrome exists and nothing is already debuggable', async () => {
         fresh(null, false);
         // A user debug Chrome on 9222 is the reuse path, not the missing-binary path.

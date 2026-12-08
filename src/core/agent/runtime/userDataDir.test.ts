@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { importsOf } from '@/test/agent';
-import { resetSeams, seams } from './seams';
-import { defaultUserDataDir, resolveExistingDefaultUserDataDir, type UserDataDirLookup } from './userDataDir';
+import { resetSeams, seams } from './types';
+import { defaultUserDataDir, resolveExistingDefaultUserDataDir, type UserDataDirLookup } from './chrome';
 
 afterEach(() => {
     resetSeams();
@@ -22,11 +22,12 @@ const CASES: Array<[UserDataDirLookup, string]> = [
     [{ ...LINUX, env: { XDG_CONFIG_HOME: '/home/sam/.xdg' } }, '/home/sam/.xdg/google-chrome']
 ];
 
-describe('default Chrome user-data-dir', () => {
-    it('this file does not import Playwright', () => {
-        expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
-    });
+// The mock-CDP and unit suites in this directory never fake the browser with Playwright.
+it.each(['targets.test.ts', 'chromeProcesses.test.ts', 'ensure.test.ts', 'userDataDir.test.ts'])('%s does not import Playwright', (file) => {
+    expect(importsOf(new URL(file, import.meta.url).href)).not.toMatch(/playwright/i);
+});
 
+describe('default Chrome user-data-dir', () => {
     it('returns the macOS / Linux Google Chrome profile path, honouring XDG_CONFIG_HOME', () => {
         for (const [lookup, expected] of CASES) expect(defaultUserDataDir(lookup)).toBe(expected);
     });

@@ -1,12 +1,11 @@
 // Everyday Chrome process matching. No Playwright, no live CDP.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { importsOf, rejection } from '@/test/agent';
+import { rejection } from '@/test/agent';
 import { clearProcessAttachHttp } from './attach';
 import { hasEverydayChrome, isEverydayChromeProcess, listOsProcesses, parsePsPidArgs } from './chromeProcesses';
 import { ensureRuntime } from './ensure';
-import { resetSeams, seams } from './seams';
-import type { ChromeProcess } from './types';
+import { resetSeams, seams, type ChromeProcess } from './types';
 
 afterEach(() => {
     resetSeams();
@@ -28,10 +27,6 @@ function countLocates(): () => number {
 }
 
 describe('everyday Chrome process matching', () => {
-    it('this file does not import Playwright', () => {
-        expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
-    });
-
     it('matches Linux and macOS Google Chrome binaries', () => {
         const everyday = [
             proc(13, 'chrome', LINUX_CHROME),

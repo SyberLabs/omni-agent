@@ -2,9 +2,8 @@
 
 import { actTab, bindTab, disposeTab, listTabs, openTab, readTab } from './browserTabs';
 import { isAffordanceId, type FrozenAffordanceId } from './contract';
-import { attachRuntime } from './runtime/attach';
+import { attachRuntime, listAttachedPages } from './runtime/attach';
 import { ensureRuntime } from './runtime/ensure';
-import { listAttachedPages } from './runtime/targets';
 import type { HandlerResult, PageAct, Target } from './types';
 import { AgentTabError, errorMessage, parseHttpUrl, record, str, type Input } from './util';
 

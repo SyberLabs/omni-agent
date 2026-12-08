@@ -35,3 +35,17 @@ export type EnsuredChrome = {
     alive: () => boolean;
     stop: () => Promise<void>;
 };
+
+/** Test-only overrides. Production code never sets these. */
+export const seams: {
+    findChrome?: () => string | null;
+    everydayChrome?: boolean;
+    listProcesses?: () => ChromeProcess[];
+    launch?: (args: string[], profile: LaunchProfile) => Promise<EnsuredChrome>;
+    defaultUserDataDir?: string | false;
+    runtime?: TabRuntime;
+} = {};
+
+export function resetSeams(): void {
+    for (const key of Object.keys(seams) as Array<keyof typeof seams>) delete seams[key];
+}

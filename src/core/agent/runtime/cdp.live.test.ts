@@ -7,7 +7,7 @@ import { api, expectPng, refOf, serveFixtures, type Server } from '@/test/agent'
 import { __dropLiveContexts, __resetAgentTabs } from '../browserTabs';
 import { findChrome } from './chrome';
 import { createCdpRuntime } from './cdpRuntime';
-import { resetSeams, seams } from './seams';
+import { resetSeams, seams } from './types';
 
 const chrome = findChrome();
 // CI sets OMNI_TAB_RUNTIME=playwright. A runner may still have a Chrome

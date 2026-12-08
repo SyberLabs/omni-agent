@@ -4,8 +4,8 @@ import { getProcessAttachHttp } from './attach';
 import { createCdpRuntime } from './cdpRuntime';
 import { findChrome } from './chrome';
 import { createPlaywrightRuntime } from './playwrightRuntime';
-import { seams } from './seams';
-import type { TabRuntime, TabRuntimeKind } from './types';
+import { inTest } from './state';
+import { seams, type TabRuntime, type TabRuntimeKind } from './types';
 
 type Env = Record<string, string | undefined>;
 
@@ -15,8 +15,6 @@ export type ResolveOpts = {
     hasChrome?: boolean;
     hasCdpUrl?: boolean;
 };
-
-const isTest = (env: Env): boolean => env.VITEST === 'true' || env.NODE_ENV === 'test';
 
 /** An explicit OMNI_TAB_RUNTIME, or CDP once runtime.attach / runtime.ensure ran. */
 function forced(env: Env): TabRuntimeKind | null {
@@ -29,7 +27,7 @@ const reachable = (opts: ResolveOpts, env: Env): boolean =>
     (opts.hasCdpUrl ?? (env.OMNI_CDP_URL ?? '') !== '') || (opts.hasChrome ?? findChrome() !== null);
 
 function fallback(opts: ResolveOpts, env: Env): TabRuntimeKind {
-    if (opts.inTest ?? isTest(env)) return 'playwright';
+    if (opts.inTest ?? inTest(env)) return 'playwright';
     if (reachable(opts, env)) return 'cdp';
     return env.CI === 'true' ? 'playwright' : 'cdp';
 }

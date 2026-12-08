@@ -3,12 +3,12 @@
 
 import fs from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { api, expectClean, expectNoLeak, importsOf, mockCdp } from '@/test/agent';
+import { api, expectClean, expectNoLeak, mockCdp } from '@/test/agent';
 import { __resetAgentTabs } from '../browserTabs';
 import { AGENT_TARGET_SCHEMA, validateAgainstSchema } from '../contract';
-import { tabDir, tabFile } from './paths';
+import { tabDir, tabFile } from './state';
 import { createCdpRuntime } from './cdpRuntime';
-import { listAttachedPages } from './targets';
+import { listAttachedPages } from './attach';
 
 afterEach(async () => {
     await __resetAgentTabs();
@@ -30,10 +30,6 @@ const PAGES = [
 ];
 
 describe('runtime.targets HTTP contract', () => {
-    it('this file does not import Playwright', () => {
-        expect(importsOf(import.meta.url)).not.toMatch(/playwright/i);
-    });
-
     it('lists page targets as {id, title, url} and strips leak fields', async () => {
         const mock = await mockCdp(PAGES);
         try {
