@@ -148,7 +148,7 @@ Same counting commands as above.
 | -------------------- | ------------- | ------------ | ---------------------------- |
 | Code LOC, all        | 4,167         | 4,040 (-127) | 8,087 -> 4,040 (**2.00x**)   |
 | Code LOC, non-test   | 2,301         | 2,252 (-49)  | 4,049 -> 2,252 (1.80x)       |
-| Files counted        | 52            | 45           | 51 -> 45                     |
+| Files counted        | 51            | 45           | 51 -> 45                     |
 | Decision points      | 387           | 384          | 757 -> 384 (1.97x)           |
 | Functions over CC 10 | 0             | 0            |                              |
 | Tests, CI mode       | 71 passed, 8 skipped | 69 passed, 8 skipped |                   |
