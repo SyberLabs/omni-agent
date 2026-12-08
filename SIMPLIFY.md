@@ -139,3 +139,38 @@ assertion, so the check still runs in both modes. The wmic/tasklist parse cases 
   `npx vitest run` with `/usr/bin/google-chrome` (79 passed), `npm run build`.
 - Known gap (pre-existing, not fixed): on macOS `ps` prints `/Applications/Google Chrome.app/...` unquoted, so the
   parsed name is `Google` and an open everyday Chrome may go unnoticed by `runtime.ensure`.
+
+## Round 3 (2026-12-08, structure only, no feature removal)
+
+Same counting commands as above.
+
+| Metric               | Round 3 start | Round 3 end  | vs. original                 |
+| -------------------- | ------------- | ------------ | ---------------------------- |
+| Code LOC, all        | 4,167         | 4,040 (-127) | 8,087 -> 4,040 (**2.00x**)   |
+| Code LOC, non-test   | 2,301         | 2,252 (-49)  | 4,049 -> 2,252 (1.80x)       |
+| Files counted        | 52            | 45           | 51 -> 45                     |
+| Decision points      | 387           | 384          | 757 -> 384 (1.97x)           |
+| Functions over CC 10 | 0             | 0            |                              |
+| Tests, CI mode       | 71 passed, 8 skipped | 69 passed, 8 skipped |                   |
+| Tests, live Chrome   | 79 passed     | 77 passed    |                              |
+
+- **Module merges** (one concept per file, not one file per helper): `targets.ts` into `attach.ts`,
+  `userDataDir.ts` into `chrome.ts`, `paths.ts` into `state.ts`, `seams.ts` into `types.ts`. `resetSeams()`
+  clears the object instead of naming each hook. `resolve.ts` used its own copy of the in-test predicate; it
+  now calls `state.inTest(env)`.
+- **Classes to functions**: `CdpSession` and `PlaywrightSession` are functions returning a `LiveSession`.
+  Three hand-rolled browser-level CDP connect/send/close blocks in `cdpRuntime.ts` are one `withBrowser`
+  helper (it also closes the socket when a send in `newTarget` throws; before, that path leaked it).
+- **Twin suites merged**: `attach.live` and `bind.live` started the same user Chrome with identical setup;
+  they are `userChrome.live.test.ts` with both tests. `loop.test.ts` joined `contract.test.ts` (same
+  runtime-agnostic setup and tab cleanup); its import check (no Playwright, no CDP internals, no
+  `agent-fixture`) now runs on the merged file. The four per-file "does not import Playwright" checks are
+  one `it.each` over the same four files in `userDataDir.test.ts`. The two fewer tests are the two merged
+  import/availability checks; every assertion still runs.
+- Verified: `npm run typecheck`, `npm run lint`, `OMNI_TAB_RUNTIME=playwright npx vitest run` (69 passed,
+  8 skipped), `npx vitest run` with `/usr/bin/google-chrome` (77 passed, no stray Chrome after), `npm run build`.
+- The all-code ratio reaches 2x; product code alone is 1.80x. Going further on product code needs a feature
+  cut. Candidates, with non-test sizes: the Playwright CI adapter (`playwrightRuntime.ts`, 72 lines, plus
+  the `OMNI_TAB_RUNTIME` resolution in `resolve.ts`; CI would then need Chrome), `tabs.bind` and
+  `runtime.targets` (about 60 lines across `attach.ts`, `cdpRuntime.ts`, `invoke.ts`, `affordances.ts`; a
+  frozen contract change), and the `/surface` human page (`src/app/surface`, 224 lines).
