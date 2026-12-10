@@ -1,80 +1,65 @@
-// ============================================
-// First-class attach to an already-open Chrome (CDP HTTP).
-// Not an env-var-only path. Does not use Playwright.
-// ============================================
+// runtime.attach: point the CDP runtime at an already-open Chrome. Does not use Playwright.
 
-import { AgentTabError } from '../errors';
+import { AgentTabError, parseHttpUrl, type Input } from '../util';
+import { browserSocket, listPages, type PageTarget } from './chrome';
 
 let processAttachHttp: string | null = null;
 
-export function getProcessAttachHttp(): string | null {
-    return processAttachHttp;
-}
-
-export function setProcessAttachHttp(httpBase: string | null): void {
-    processAttachHttp = httpBase ? httpBase.replace(/\/$/, '') : null;
-}
+export const getProcessAttachHttp = (): string | null => processAttachHttp;
 
 export function clearProcessAttachHttp(): void {
     processAttachHttp = null;
 }
 
-export function resolveAttachHttp(input: Record<string, unknown>): string {
+/** The attached Chrome (runtime.ensure / runtime.attach, else OMNI_CDP_URL), or `''`. */
+export function attachedHttp(): string {
+    return (processAttachHttp ?? process.env.OMNI_CDP_URL ?? '').replace(/\/$/, '');
+}
+
+function fromPort(raw: unknown): string {
+    const port = Number(raw);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new AgentTabError(400, 'port must be an integer 1-65535');
+    }
+    return `http://127.0.0.1:${port}`;
+}
+
+export function resolveAttachHttp(input: Input): string {
     const cdpUrl = typeof input.cdpUrl === 'string' ? input.cdpUrl.trim() : '';
-    if (cdpUrl) {
-        let parsed: URL;
-        try {
-            parsed = new URL(cdpUrl);
-        } catch {
-            throw new AgentTabError(400, 'Invalid cdpUrl');
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new AgentTabError(400, 'cdpUrl must be http(s)');
-        }
-        return `${parsed.protocol}//${parsed.host}`;
+    if (cdpUrl !== '') {
+        const url = parseHttpUrl(cdpUrl, 'cdpUrl');
+        return `${url.protocol}//${url.host}`;
     }
-
-    const portRaw = input.port;
-    if (portRaw !== undefined && portRaw !== null && portRaw !== '') {
-        const port = typeof portRaw === 'number' ? portRaw : Number(portRaw);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            throw new AgentTabError(400, 'port must be an integer 1-65535');
-        }
-        return `http://127.0.0.1:${port}`;
-    }
-
+    if (input.port !== undefined && input.port !== null && input.port !== '') return fromPort(input.port);
     throw new AgentTabError(400, 'runtime.attach requires cdpUrl or port');
 }
 
-async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
-    const start = Date.now();
-    let last = '';
-    while (Date.now() - start < timeoutMs) {
-        try {
-            const res = await fetch(url);
-            if (res.ok) return await res.json();
-            last = `HTTP ${res.status}`;
-        } catch (error) {
-            last = error instanceof Error ? error.message : 'fetch failed';
-        }
-        await new Promise((resolve) => setTimeout(resolve, 80));
-    }
-    throw new AgentTabError(502, `Cannot attach to Chrome at ${url}: ${last}`);
-}
-
-export async function probeCdpHttp(httpBase: string, timeoutMs = 2000): Promise<void> {
-    const base = httpBase.replace(/\/$/, '');
-    const version = (await fetchJson(`${base}/json/version`, timeoutMs)) as {
-        webSocketDebuggerUrl?: string;
-    };
-    if (!version?.webSocketDebuggerUrl) {
-        throw new AgentTabError(502, `Cannot attach to Chrome at ${base}: no DevTools endpoint`);
-    }
-}
-
-export async function attachRuntime(input: Record<string, unknown>): Promise<string> {
+export async function attachRuntime(input: Input): Promise<string> {
     const httpBase = resolveAttachHttp(input);
-    await probeCdpHttp(httpBase);
-    setProcessAttachHttp(httpBase);
+    await browserSocket(httpBase, 2000);
+    processAttachHttp = httpBase;
     return httpBase;
+}
+
+// runtime.targets: already-open pages in the attached Chrome, as {id, title, url} only.
+export type AttachedPage = { id: string; title: string; url: string };
+
+function requireAttached(affordance: string): string {
+    const httpBase = attachedHttp();
+    if (httpBase === '') {
+        throw new AgentTabError(400, `${affordance} requires runtime.ensure or runtime.attach first`);
+    }
+    return httpBase;
+}
+
+export async function listAttachedPages(): Promise<AttachedPage[]> {
+    const pages = await listPages(requireAttached('runtime.targets'), 0);
+    return pages.map(({ id, title, url }) => ({ id, title, url }));
+}
+
+export async function findAttachedPage(targetId: string): Promise<PageTarget> {
+    const pages = await listPages(requireAttached('tabs.bind'), 0);
+    const page = pages.find((item) => item.id === targetId);
+    if (!page) throw new AgentTabError(404, `Target not found: ${targetId}`);
+    return page;
 }

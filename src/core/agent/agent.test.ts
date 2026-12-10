@@ -1,110 +1,22 @@
-// ============================================
-// PROJECT OMNI: AGENT SURFACE — live browser tabs
-// Discover → open a real page → read → act → persist
-// across a second request → dispose. No API key.
-// ============================================
+// Live keyless browser tabs: discover → open a real page → read → act → persist across a
+// second request → dispose. No API key.
 
-import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { GET as discoverGet, POST as discoverPost } from '@/app/api/agent/route';
-import { GET as tabsGet, POST as tabsPost } from '@/app/api/agent/tabs/route';
-import { GET as tabGet, DELETE as tabDelete } from '@/app/api/agent/tabs/[id]/route';
-import { POST as tabAct } from '@/app/api/agent/tabs/[id]/act/route';
-import { GET as screenshotGet } from '@/app/api/agent/tabs/[id]/screenshot/route';
-import { __dropLiveContexts, __resetAgentTabs, __simulateProcessRestart, __staleLive } from './browserTabs';
+import { api, expectPng, refOf, serveFixtures, type Server } from '@/test/agent';
+import { __dropLiveContexts, __resetAgentTabs, __staleLive } from './browserTabs';
 
-async function json(res: Response) {
-    return { status: res.status, body: await res.json() };
-}
-
-function noKeyHeaders(): HeadersInit {
-    return { 'content-type': 'application/json' };
-}
-
-async function createTab(url: string) {
-    return json(await tabsPost(new Request('http://localhost/api/agent/tabs', {
-        method: 'POST',
-        headers: noKeyHeaders(),
-        body: JSON.stringify({ url })
-    })));
-}
-
-async function actTab(tabId: string, affordance: string, input: Record<string, string>) {
-    return json(await tabAct(
-        new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ affordance, input })
-        }),
-        { params: Promise.resolve({ id: tabId }) }
-    ));
-}
-
-async function readTabHttp(tabId: string) {
-    return json(await tabGet(
-        new Request(`http://localhost/api/agent/tabs/${tabId}`),
-        { params: Promise.resolve({ id: tabId }) }
-    ));
-}
-
-async function disposeTabHttp(tabId: string) {
-    return json(await tabDelete(
-        new Request(`http://localhost/api/agent/tabs/${tabId}`),
-        { params: Promise.resolve({ id: tabId }) }
-    ));
-}
-
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-async function fetchPng(tabId: string) {
-    const res = await screenshotGet(
-        new Request(`http://localhost/api/agent/tabs/${tabId}/screenshot`),
-        { params: Promise.resolve({ id: tabId }) }
-    );
-    const bytes = Buffer.from(await res.arrayBuffer());
-    return {
-        status: res.status,
-        contentType: res.headers.get('content-type') || '',
-        bytes
-    };
-}
-
-function expectPng(shot: { status: number; contentType: string; bytes: Buffer }) {
-    expect(shot.status).toBe(200);
-    expect(shot.contentType).toMatch(/image\/png/);
-    expect(shot.bytes.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
-    expect(shot.bytes.length).toBeGreaterThan(100);
-}
-
-function publicFile(name: string) {
-    return fs.readFileSync(path.join(process.cwd(), 'public', name), 'utf8');
-}
-
-let fixtureOrigin = '';
-let fixtureServer: http.Server;
+let fixtures: Server;
+const page = (name: string): string => `${fixtures.origin}/${name}`;
+const A = (): string => page('agent-fixture.html');
+const B = (): string => page('agent-fixture-b.html');
 
 beforeAll(async () => {
-    fixtureServer = http.createServer((req, res) => {
-        const url = req.url ?? '/';
-        const file = url.includes('agent-fixture-b') ? 'agent-fixture-b.html' : 'agent-fixture.html';
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end(publicFile(file));
-    });
-    await new Promise<void>((resolve) => {
-        fixtureServer.listen(0, '127.0.0.1', () => resolve());
-    });
-    const addr = fixtureServer.address();
-    if (!addr || typeof addr === 'string') throw new Error('fixture server failed to bind');
-    fixtureOrigin = `http://127.0.0.1:${addr.port}`;
+    fixtures = await serveFixtures();
 }, 30_000);
 
 afterAll(async () => {
     await __resetAgentTabs();
-    await new Promise<void>((resolve, reject) => {
-        fixtureServer.close((err) => (err ? reject(err) : resolve()));
-    });
+    await fixtures.close();
 });
 
 beforeEach(async () => {
@@ -113,32 +25,18 @@ beforeEach(async () => {
 
 describe('agent surface — live keyless browser tabs', () => {
     it('discovers named keyless page affordances without any API key', async () => {
-        const { status, body } = await json(await discoverGet(new Request('http://localhost/api/agent')));
-
+        const { status, body } = await api.discover();
         expect(status).toBe(200);
         expect(body.keyRequired).toBe(false);
         expect(body.auth).toBeUndefined();
         expect(body.tabRuntime).toBe('playwright');
-
-        const ids = body.affordances.map((a: { id: string }) => a.id);
+        const ids = body.affordances.map((a) => a.id);
         expect(ids).toEqual(expect.arrayContaining([
-            'runtime.ensure',
-            'runtime.attach',
-            'runtime.targets',
-            'tabs.list',
-            'tabs.create',
-            'tabs.bind',
-            'tabs.read',
-            'tabs.act',
-            'tabs.dispose',
-            'tab.navigate',
-            'tab.click',
-            'tab.type',
-            'tab.screenshot'
+            'runtime.ensure', 'runtime.attach', 'runtime.targets', 'tabs.list', 'tabs.create', 'tabs.bind',
+            'tabs.read', 'tabs.act', 'tabs.dispose', 'tab.navigate', 'tab.click', 'tab.type', 'tab.screenshot'
         ]));
         expect(ids).not.toContain('tab.write_note');
         expect(ids).not.toContain('tab.set_url');
-
         for (const affordance of body.affordances) {
             expect(affordance.keyRequired).toBe(false);
             expect(typeof affordance.description).toBe('string');
@@ -148,74 +46,28 @@ describe('agent surface — live keyless browser tabs', () => {
     });
 
     it('opens a real page, reads it, acts, persists across a second request, then disposes', async () => {
-        const created = await json(await tabsPost(new Request('http://localhost/api/agent/tabs', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ url: `${fixtureOrigin}/agent-fixture.html` })
-        })));
-
+        const created = await api.create(A());
         expect(created.status).toBe(201);
-        expect(created.body.tab.id).toMatch(/^tab_/);
-        expect(created.body.tab.title).toBe('Agent Fixture A');
-        expect(created.body.tab.url).toContain('/agent-fixture.html');
-        expect(created.body.tab.text).toContain('Fixture Alpha');
-        expect(created.body.tab.text).toContain('Visible source text for agents.');
-        expect(created.body.tab.links).toEqual(
-            expect.arrayContaining([
-                expect.objectContaining({ text: 'Go to Bravo' })
-            ])
-        );
-
-        const openedActions = created.body.tab.actions as Array<{
-            ref: string;
-            role: string;
-            name: string;
-            actions: string[];
-        }>;
-        expect(openedActions.map((a) => a.ref)).toEqual(
-            expect.arrayContaining(['e1', 'e2', 'e3', 'e4'])
-        );
-        expect(openedActions.every((a) => /^e\d+$/.test(a.ref))).toBe(true);
-        expect(openedActions.map((a) => a.name)).not.toContain('Reveal next');
-        expect(openedActions).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                role: 'link',
-                name: 'Go to Bravo',
-                actions: expect.arrayContaining(['click'])
-            }),
-            expect.objectContaining({
-                role: 'button',
-                name: 'Persist session',
-                actions: expect.arrayContaining(['click'])
-            }),
-            expect.objectContaining({
-                role: 'textbox',
-                name: 'Name',
-                actions: expect.arrayContaining(['type'])
-            }),
-            expect.objectContaining({
-                role: 'button',
-                name: 'Save name',
-                actions: expect.arrayContaining(['click'])
-            })
+        const opened = created.body.tab;
+        expect(opened.id).toMatch(/^tab_/);
+        expect(opened.title).toBe('Agent Fixture A');
+        expect(opened.url).toContain('/agent-fixture.html');
+        expect(opened.text).toContain('Fixture Alpha');
+        expect(opened.text).toContain('Visible source text for agents.');
+        expect(opened.links).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'Go to Bravo' })]));
+        expect(opened.actions.map((a) => a.ref)).toEqual(expect.arrayContaining(['e1', 'e2', 'e3', 'e4']));
+        expect(opened.actions.every((a) => /^e\d+$/.test(a.ref))).toBe(true);
+        expect(opened.actions.map((a) => a.name)).not.toContain('Reveal next');
+        expect(opened.actions).toEqual(expect.arrayContaining([
+            expect.objectContaining({ role: 'link', name: 'Go to Bravo', actions: expect.arrayContaining(['click']) }),
+            expect.objectContaining({ role: 'button', name: 'Persist session', actions: expect.arrayContaining(['click']) }),
+            expect.objectContaining({ role: 'textbox', name: 'Name', actions: expect.arrayContaining(['type']) }),
+            expect.objectContaining({ role: 'button', name: 'Save name', actions: expect.arrayContaining(['click']) })
         ]));
+        const id = opened.id;
+        const nameRef = refOf(opened, 'Name');
 
-        const tabId = created.body.tab.id as string;
-        const persistRef = openedActions.find((a) => a.name === 'Persist session')!.ref;
-        const nameRef = openedActions.find((a) => a.role === 'textbox' && a.name === 'Name')!.ref;
-        const saveRef = openedActions.find((a) => a.name === 'Save name')!.ref;
-
-        const clicked = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.click',
-                    input: { ref: persistRef }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const clicked = await api.act(id, 'tab.click', { ref: refOf(opened, 'Persist session') });
         expect(clicked.status).toBe(200);
         expect(clicked.body.tab.text).toContain('session: alive / persisted');
         expect(clicked.body.tab.actions).toEqual(expect.arrayContaining([
@@ -223,54 +75,23 @@ describe('agent surface — live keyless browser tabs', () => {
             expect.objectContaining({ name: 'Reveal next', role: 'button' })
         ]));
 
-        const typed = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.type',
-                    input: { ref: nameRef, text: 'Ada' }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const typed = await api.act(id, 'tab.type', { ref: nameRef, text: 'Ada' });
         expect(typed.status).toBe(200);
         expect(typed.body.tab.title).toBe('Agent Fixture A');
         expect(typed.body.tab.url).toContain('/agent-fixture.html');
         expect(typed.body.tab.actions).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                ref: nameRef,
-                role: 'textbox',
-                name: 'Name',
-                value: 'Ada',
-                actions: expect.arrayContaining(['type'])
-            })
+            expect.objectContaining({ ref: nameRef, role: 'textbox', name: 'Name', value: 'Ada', actions: expect.arrayContaining(['type']) })
         ]));
 
-        const saved = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.click',
-                    input: { ref: saveRef }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const saved = await api.act(id, 'tab.click', { ref: refOf(opened, 'Save name') });
         expect(saved.body.tab.text).toContain('name: Ada');
         expect(saved.body.tab.actions).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: 'textbox', name: 'Name', value: 'Ada' })
         ]));
 
-        // Second HTTP call must restore cookies/storage even if the live
-        // Playwright page/context was dropped (process-local cache miss).
+        // A second request must restore cookies/storage after the live page was dropped.
         await __dropLiveContexts();
-
-        const persisted = await json(await tabGet(
-            new Request(`http://localhost/api/agent/tabs/${tabId}`),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const persisted = await api.read(id);
         expect(persisted.status).toBe(200);
         expect(persisted.body.tab.title).toBe('Agent Fixture A');
         expect(persisted.body.tab.text).toContain('session: alive / persisted');
@@ -279,17 +100,7 @@ describe('agent surface — live keyless browser tabs', () => {
             expect.objectContaining({ name: 'Persist session', role: 'button' })
         ]));
 
-        const navigated = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.navigate',
-                    input: { url: `${fixtureOrigin}/agent-fixture-b.html` }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const navigated = await api.act(id, 'tab.navigate', { url: B() });
         expect(navigated.status).toBe(200);
         expect(navigated.body.tab.title).toBe('Agent Fixture B');
         expect(navigated.body.tab.text).toContain('Fixture Bravo');
@@ -299,152 +110,77 @@ describe('agent surface — live keyless browser tabs', () => {
             expect.objectContaining({ role: 'link', name: 'Back to Alpha' })
         ]));
 
-        const listed = await json(await tabsGet(new Request('http://localhost/api/agent/tabs')));
+        const listed = await api.list();
         expect(listed.status).toBe(200);
         expect(listed.body.tabs).toHaveLength(1);
-        expect(listed.body.tabs[0].id).toBe(tabId);
-        expect(listed.body.tabs[0].title).toBe('Agent Fixture B');
+        expect(listed.body.tabs[0]?.id).toBe(id);
+        expect(listed.body.tabs[0]?.title).toBe('Agent Fixture B');
 
-        const disposed = await json(await tabDelete(
-            new Request(`http://localhost/api/agent/tabs/${tabId}`),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const disposed = await api.dispose(id);
         expect(disposed.status).toBe(200);
-        expect(disposed.body.disposed).toBe(tabId);
-
-        const gone = await json(await tabGet(
-            new Request(`http://localhost/api/agent/tabs/${tabId}`),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        expect(disposed.body.disposed).toBe(id);
+        const gone = await api.read(id);
         expect(gone.status).toBe(404);
         expect(gone.body.keyRequired).toBe(false);
-
-        const actGone = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.click',
-                    input: { selector: '#set-session' }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
-        expect(actGone.status).toBe(404);
-
-        const empty = await json(await tabsGet(new Request('http://localhost/api/agent/tabs')));
-        expect(empty.body.tabs).toEqual([]);
+        expect((await api.act(id, 'tab.click', { selector: '#set-session' })).status).toBe(404);
+        expect((await api.list()).body.tabs).toEqual([]);
     }, 60_000);
 
     it('invokes the same live loop through POST /api/agent with no key', async () => {
-        const created = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({
-                affordance: 'tabs.create',
-                input: { url: `${fixtureOrigin}/agent-fixture.html` }
-            })
-        })));
+        const created = await api.invoke('tabs.create', { url: A() });
         expect(created.status).toBe(201);
         expect(created.body.tab.title).toBe('Agent Fixture A');
-        const tabId = created.body.tab.id as string;
+        const tabId = created.body.tab.id;
 
-        const acted = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({
-                affordance: 'tab.click',
-                input: { tabId, ref: created.body.tab.actions.find((a: { name: string }) => a.name === 'Persist session').ref }
-            })
-        })));
+        const acted = await api.invoke('tab.click', { tabId, ref: refOf(created.body.tab, 'Persist session') });
         expect(acted.status).toBe(200);
         expect(acted.body.tab.text).toContain('session: alive / persisted');
         expect(acted.body.tab.actions).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: 'Reveal next', role: 'button' })
         ]));
 
-        const read = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({
-                affordance: 'tabs.read',
-                input: { tabId }
-            })
-        })));
+        const read = await api.invoke('tabs.read', { tabId });
         expect(read.status).toBe(200);
         expect(read.body.tab.text).toContain('session: alive / persisted');
 
-        const disposed = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({
-                affordance: 'tabs.dispose',
-                input: { tabId }
-            })
-        })));
+        const disposed = await api.invoke('tabs.dispose', { tabId });
         expect(disposed.status).toBe(200);
         expect(disposed.body.disposed).toBe(tabId);
     }, 60_000);
 
     it('rejects unknown affordances and missing tabs without asking for a key', async () => {
-        const unknown = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ affordance: 'llm.chat', input: {} })
-        })));
+        const unknown = await api.invoke('llm.chat');
         expect(unknown.status).toBe(400);
         expect(unknown.body.error).toMatch(/unknown affordance/i);
         expect(unknown.body.keyRequired).toBe(false);
 
-        const missing = await json(await tabGet(
-            new Request('http://localhost/api/agent/tabs/tab_missing'),
-            { params: Promise.resolve({ id: 'tab_missing' }) }
-        ));
+        const missing = await api.read('tab_missing');
         expect(missing.status).toBe(404);
         expect(missing.body.keyRequired).toBe(false);
     });
 
     it('returns a full snapshot on create and click so no follow-up read is required', async () => {
-        const created = await json(await tabsPost(new Request('http://localhost/api/agent/tabs', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ url: `${fixtureOrigin}/agent-fixture.html` })
-        })));
+        const created = await api.create(A());
         expect(created.status).toBe(201);
-        expect(created.body.tab).toEqual(expect.objectContaining({
+        const opened = created.body.tab;
+        expect(opened).toEqual(expect.objectContaining({
             id: expect.stringMatching(/^tab_/),
             title: 'Agent Fixture A',
             url: expect.stringContaining('/agent-fixture.html'),
             text: expect.stringContaining('Visible source text for agents.')
         }));
-        const openedActions = created.body.tab.actions as Array<{
-            ref: string;
-            role: string;
-            name: string;
-            actions: string[];
-        }>;
-        expect(openedActions).toEqual(expect.arrayContaining([
+        expect(opened.actions).toEqual(expect.arrayContaining([
             expect.objectContaining({ ref: 'e1', role: 'link', name: 'Go to Bravo' }),
             expect.objectContaining({ ref: 'e2', role: 'button', name: 'Persist session' }),
             expect.objectContaining({ ref: 'e3', role: 'textbox', name: 'Name' }),
             expect.objectContaining({ ref: 'e4', role: 'button', name: 'Save name' })
         ]));
-        expect(openedActions.map((a) => a.name)).not.toContain('Reveal next');
+        expect(opened.actions.map((a) => a.name)).not.toContain('Reveal next');
 
-        const persistRef = openedActions.find((a) => a.name === 'Persist session')!.ref;
-        const clicked = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${created.body.tab.id}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.click',
-                    input: { ref: persistRef }
-                })
-            }),
-            { params: Promise.resolve({ id: created.body.tab.id }) }
-        ));
+        const persistRef = refOf(opened, 'Persist session');
+        const clicked = await api.act(opened.id, 'tab.click', { ref: persistRef });
         expect(clicked.status).toBe(200);
-        expect(clicked.body.tab.id).toBe(created.body.tab.id);
+        expect(clicked.body.tab.id).toBe(opened.id);
         expect(clicked.body.tab.title).toBe('Agent Fixture A');
         expect(clicked.body.tab.url).toContain('/agent-fixture.html');
         expect(clicked.body.tab.text).toContain('session: alive / persisted');
@@ -455,39 +191,28 @@ describe('agent surface — live keyless browser tabs', () => {
     }, 60_000);
 
     it('keeps cookies and storage isolated across two tabs on the same origin', async () => {
-        const openedA = await createTab(`${fixtureOrigin}/agent-fixture.html`);
-        const openedB = await createTab(`${fixtureOrigin}/agent-fixture.html`);
+        const openedA = await api.create(A());
+        const openedB = await api.create(A());
         expect(openedA.status).toBe(201);
         expect(openedB.status).toBe(201);
-        const tabA = openedA.body.tab.id as string;
-        const tabB = openedB.body.tab.id as string;
+        const tabA = openedA.body.tab.id;
+        const tabB = openedB.body.tab.id;
         expect(tabA).not.toBe(tabB);
         expect(openedA.body.tab.text).toContain('session: empty / empty');
         expect(openedB.body.tab.text).toContain('session: empty / empty');
 
-        const persistRef = (openedA.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Persist session')!.ref;
-        const nameRef = (openedA.body.tab.actions as Array<{ name: string; ref: string; role: string }>)
-            .find((a) => a.role === 'textbox' && a.name === 'Name')!.ref;
-        const saveRef = (openedA.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Save name')!.ref;
-
-        const persistedA = await actTab(tabA, 'tab.click', { ref: persistRef });
+        const persistedA = await api.act(tabA, 'tab.click', { ref: refOf(openedA.body.tab, 'Persist session') });
         expect(persistedA.status).toBe(200);
         expect(persistedA.body.tab.text).toContain('session: alive / persisted');
         expect(persistedA.body.tab.actions).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: 'Reveal next', role: 'button' })
         ]));
-
-        await actTab(tabA, 'tab.type', { ref: nameRef, text: 'Ada' });
-        const savedA = await actTab(tabA, 'tab.click', { ref: saveRef });
+        await api.act(tabA, 'tab.type', { ref: refOf(openedA.body.tab, 'Name'), text: 'Ada' });
+        const savedA = await api.act(tabA, 'tab.click', { ref: refOf(openedA.body.tab, 'Save name') });
         expect(savedA.body.tab.text).toContain('name: Ada');
 
-        // Reload B while A is still live. A stale open page can hide a
-        // shared-context leak; a navigate/act response cannot.
-        const navigatedB = await actTab(tabB, 'tab.navigate', {
-            url: `${fixtureOrigin}/agent-fixture-b.html`
-        });
+        // Reload B while A is still live: a navigate response cannot hide a shared-context leak.
+        const navigatedB = await api.act(tabB, 'tab.navigate', { url: B() });
         expect(navigatedB.status).toBe(200);
         expect(navigatedB.body.tab.id).toBe(tabB);
         expect(navigatedB.body.tab.title).toBe('Agent Fixture B');
@@ -497,162 +222,108 @@ describe('agent surface — live keyless browser tabs', () => {
         expect(navigatedB.body.tab.text).not.toContain('name: Ada');
 
         await __dropLiveContexts();
-        const restoredA = await readTabHttp(tabA);
+        const restoredA = await api.read(tabA);
         expect(restoredA.body.tab.text).toContain('session: alive / persisted');
         expect(restoredA.body.tab.text).toContain('name: Ada');
-        const restoredB = await readTabHttp(tabB);
+        const restoredB = await api.read(tabB);
         expect(restoredB.body.tab.text).toContain('session: empty / empty');
         expect(restoredB.body.tab.text).toContain('name: none');
 
-        const disposedA = await disposeTabHttp(tabA);
+        const disposedA = await api.dispose(tabA);
         expect(disposedA.status).toBe(200);
         expect(disposedA.body.disposed).toBe(tabA);
-
-        const goneA = await readTabHttp(tabA);
-        expect(goneA.status).toBe(404);
-
-        const stillB = await readTabHttp(tabB);
+        expect((await api.read(tabA)).status).toBe(404);
+        const stillB = await api.read(tabB);
         expect(stillB.status).toBe(200);
         expect(stillB.body.tab.title).toBe('Agent Fixture B');
         expect(stillB.body.tab.text).toContain('session: empty / empty');
 
-        const backOnA = await actTab(tabB, 'tab.navigate', {
-            url: `${fixtureOrigin}/agent-fixture.html`
-        });
-        const persistBRef = (backOnA.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Persist session')!.ref;
-        const mutatedB = await actTab(tabB, 'tab.click', { ref: persistBRef });
+        const backOnA = await api.act(tabB, 'tab.navigate', { url: A() });
+        const mutatedB = await api.act(tabB, 'tab.click', { ref: refOf(backOnA.body.tab, 'Persist session') });
         expect(mutatedB.body.tab.text).toContain('session: alive / persisted');
-
-        const disposedB = await disposeTabHttp(tabB);
-        expect(disposedB.status).toBe(200);
-        expect((await readTabHttp(tabA)).status).toBe(404);
-        expect((await readTabHttp(tabB)).status).toBe(404);
+        expect((await api.dispose(tabB)).status).toBe(200);
+        expect((await api.read(tabA)).status).toBe(404);
+        expect((await api.read(tabB)).status).toBe(404);
     }, 90_000);
 
     it('rehydrates the same tab id after a process restart without dispose', async () => {
-        const openedA = await createTab(`${fixtureOrigin}/agent-fixture.html`);
-        const openedB = await createTab(`${fixtureOrigin}/agent-fixture.html`);
-        const tabA = openedA.body.tab.id as string;
-        const tabB = openedB.body.tab.id as string;
-        const persistRef = (openedA.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Persist session')!.ref;
-        const nameRef = (openedA.body.tab.actions as Array<{ name: string; ref: string; role: string }>)
-            .find((a) => a.role === 'textbox' && a.name === 'Name')!.ref;
-        const saveRef = (openedA.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Save name')!.ref;
-
-        await actTab(tabA, 'tab.click', { ref: persistRef });
-        await actTab(tabA, 'tab.type', { ref: nameRef, text: 'Ada' });
-        const savedA = await actTab(tabA, 'tab.click', { ref: saveRef });
+        const openedA = await api.create(A());
+        const openedB = await api.create(A());
+        const tabA = openedA.body.tab.id;
+        const tabB = openedB.body.tab.id;
+        await api.act(tabA, 'tab.click', { ref: refOf(openedA.body.tab, 'Persist session') });
+        await api.act(tabA, 'tab.type', { ref: refOf(openedA.body.tab, 'Name'), text: 'Ada' });
+        const savedA = await api.act(tabA, 'tab.click', { ref: refOf(openedA.body.tab, 'Save name') });
         expect(savedA.body.tab.text).toContain('session: alive / persisted');
         expect(savedA.body.tab.text).toContain('name: Ada');
 
-        await __simulateProcessRestart();
+        await __dropLiveContexts();
 
-        const listed = await json(await tabsGet(new Request('http://localhost/api/agent/tabs')));
-        expect(listed.body.tabs.map((t: { id: string }) => t.id)).toEqual(
-            expect.arrayContaining([tabA, tabB])
-        );
-
-        const readA = await readTabHttp(tabA);
+        const listed = await api.list();
+        expect(listed.body.tabs.map((t) => t.id)).toEqual(expect.arrayContaining([tabA, tabB]));
+        const readA = await api.read(tabA);
         expect(readA.status).toBe(200);
         expect(readA.body.tab.id).toBe(tabA);
         expect(readA.body.tab.text).toContain('session: alive / persisted');
         expect(readA.body.tab.text).toContain('name: Ada');
-        expectPng(await fetchPng(tabA));
-
-        const readB = await readTabHttp(tabB);
+        expectPng(await api.shot(tabA));
+        const readB = await api.read(tabB);
         expect(readB.status).toBe(200);
         expect(readB.body.tab.text).toContain('session: empty / empty');
         expect(readB.body.tab.text).not.toContain('name: Ada');
 
-        const disposedA = await disposeTabHttp(tabA);
-        expect(disposedA.status).toBe(200);
-        expect((await readTabHttp(tabA)).status).toBe(404);
-
-        const openedC = await createTab(`${fixtureOrigin}/agent-fixture.html`);
+        expect((await api.dispose(tabA)).status).toBe(200);
+        expect((await api.read(tabA)).status).toBe(404);
+        const openedC = await api.create(A());
         expect(openedC.body.tab.id).not.toBe(tabA);
         expect(openedC.body.tab.text).toContain('session: empty / empty');
         expect(openedC.body.tab.text).not.toContain('name: Ada');
-
-        const stillB = await readTabHttp(tabB);
+        const stillB = await api.read(tabB);
         expect(stillB.status).toBe(200);
         expect(stillB.body.tab.text).toContain('session: empty / empty');
-        await disposeTabHttp(tabB);
-        await disposeTabHttp(openedC.body.tab.id);
+        await api.dispose(tabB);
+        await api.dispose(openedC.body.tab.id);
     }, 90_000);
 
     it('returns a real PNG of the live tab and a new shot after act', async () => {
-        const opened = await createTab(`${fixtureOrigin}/agent-fixture.html`);
+        const opened = await api.create(A());
         expect(opened.status).toBe(201);
-        const tabId = opened.body.tab.id as string;
-        expect(opened.body.tab.screenshot).toMatch(
-            new RegExp(`^/api/agent/tabs/${tabId}/screenshot`)
-        );
-
-        const first = await fetchPng(tabId);
+        const tabId = opened.body.tab.id;
+        const shotUrl = new RegExp(`^/api/agent/tabs/${tabId}/screenshot`);
+        expect(opened.body.tab.screenshot).toMatch(shotUrl);
+        const first = await api.shot(tabId);
         expectPng(first);
 
-        const viaAffordance = await json(await discoverPost(new Request('http://localhost/api/agent', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ affordance: 'tab.screenshot', input: { tabId } })
-        })));
+        const viaAffordance = await api.invoke('tab.screenshot', { tabId });
         expect(viaAffordance.status).toBe(200);
         expect(viaAffordance.body.keyRequired).toBe(false);
-        expect(viaAffordance.body.screenshot.url).toMatch(
-            new RegExp(`^/api/agent/tabs/${tabId}/screenshot`)
-        );
+        expect(viaAffordance.body.screenshot.url).toMatch(shotUrl);
         expect(viaAffordance.body.screenshot.contentType).toBe('image/png');
         expect(viaAffordance.body.tab.screenshot).toBe(viaAffordance.body.screenshot.url);
 
-        const persistRef = (opened.body.tab.actions as Array<{ name: string; ref: string }>)
-            .find((a) => a.name === 'Persist session')!.ref;
-        const clicked = await actTab(tabId, 'tab.click', { ref: persistRef });
+        const clicked = await api.act(tabId, 'tab.click', { ref: refOf(opened.body.tab, 'Persist session') });
         expect(clicked.body.tab.text).toContain('session: alive / persisted');
-        expect(clicked.body.tab.screenshot).toMatch(
-            new RegExp(`^/api/agent/tabs/${tabId}/screenshot`)
-        );
-
-        const second = await fetchPng(tabId);
+        expect(clicked.body.tab.screenshot).toMatch(shotUrl);
+        const second = await api.shot(tabId);
         expectPng(second);
         expect(second.bytes.equals(first.bytes)).toBe(false);
 
-        // Simulate another Next worker holding a stale live page.
+        // Another Next worker holding a stale live page.
         __staleLive(tabId);
-        const restored = await readTabHttp(tabId);
+        const restored = await api.read(tabId);
         expect(restored.body.tab.text).toContain('session: alive / persisted');
-        const third = await fetchPng(tabId);
+        const third = await api.shot(tabId);
         expectPng(third);
         expect(third.bytes.equals(first.bytes)).toBe(false);
 
-        const gone = await fetchPng('tab_missing');
-        expect(gone.status).toBe(404);
-
-        await disposeTabHttp(tabId);
-        const disposedShot = await fetchPng(tabId);
-        expect(disposedShot.status).toBe(404);
+        expect((await api.shot('tab_missing')).status).toBe(404);
+        await api.dispose(tabId);
+        expect((await api.shot(tabId)).status).toBe(404);
     }, 60_000);
 
     it('still accepts a CSS selector as a fallback', async () => {
-        const created = await json(await tabsPost(new Request('http://localhost/api/agent/tabs', {
-            method: 'POST',
-            headers: noKeyHeaders(),
-            body: JSON.stringify({ url: `${fixtureOrigin}/agent-fixture.html` })
-        })));
-        const tabId = created.body.tab.id as string;
-        const clicked = await json(await tabAct(
-            new Request(`http://localhost/api/agent/tabs/${tabId}/act`, {
-                method: 'POST',
-                headers: noKeyHeaders(),
-                body: JSON.stringify({
-                    affordance: 'tab.click',
-                    input: { selector: '#set-session' }
-                })
-            }),
-            { params: Promise.resolve({ id: tabId }) }
-        ));
+        const created = await api.create(A());
+        const clicked = await api.act(created.body.tab.id, 'tab.click', { selector: '#set-session' });
         expect(clicked.status).toBe(200);
         expect(clicked.body.tab.text).toContain('session: alive / persisted');
     }, 60_000);

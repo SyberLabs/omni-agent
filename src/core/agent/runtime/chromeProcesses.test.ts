@@ -1,246 +1,92 @@
-// ============================================
-// Everyday Chrome process matching. No Playwright. No live CDP.
-// ============================================
+// Everyday Chrome process matching. No Playwright, no live CDP.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { AgentTabError } from '../errors';
+import { rejection } from '@/test/agent';
 import { clearProcessAttachHttp } from './attach';
-import { setFindChromeForTests } from './chrome';
-import {
-    hasEverydayChrome,
-    isEverydayChromeProcess,
-    listOsProcesses,
-    parsePsPidArgs,
-    parseTasklistCsv,
-    parseWmicCsv,
-    setEverydayChromeRunningForTests,
-    setListOsProcessesForTests
-} from './chromeProcesses';
-import { ensureRuntime, setEverydayChromeRunningForTests as setEnsureEveryday } from './ensure';
+import { hasEverydayChrome, isEverydayChromeProcess, listOsProcesses, parsePsPidArgs } from './chromeProcesses';
+import { ensureRuntime } from './ensure';
+import { resetSeams, seams, type ChromeProcess } from './types';
 
 afterEach(() => {
-    setEverydayChromeRunningForTests(null);
-    setEnsureEveryday(null);
-    setListOsProcessesForTests(null);
-    setFindChromeForTests(null);
+    resetSeams();
     delete process.env.OMNI_CDP_URL;
     clearProcessAttachHttp();
 });
 
-describe('everyday Chrome process matching', () => {
-    it('this file does not import Playwright', async () => {
-        const fs = await import('node:fs');
-        const imports = fs
-            .readFileSync(new URL(import.meta.url), 'utf8')
-            .split('\n')
-            .filter((line) => /^\s*import\s/.test(line))
-            .join('\n');
-        expect(imports).not.toMatch(/playwright/i);
-    });
+const proc = (pid: number, name: string, command: string): ChromeProcess => ({ pid, name, command });
+const LINUX_CHROME = '/opt/google/chrome/chrome';
 
-    it('matches Windows chrome.exe / msedge.exe and Linux / macOS browser binaries', () => {
-        expect(
-            isEverydayChromeProcess({
-                pid: 11,
-                name: 'chrome.exe',
-                command: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"'
-            })
-        ).toBe(true);
-        expect(
-            isEverydayChromeProcess({
-                pid: 12,
-                name: 'msedge.exe',
-                command: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"'
-            })
-        ).toBe(true);
-        expect(
-            isEverydayChromeProcess({
-                pid: 13,
-                name: 'chrome',
-                command: '/opt/google/chrome/chrome'
-            })
-        ).toBe(true);
-        expect(
-            isEverydayChromeProcess({
-                pid: 14,
-                name: 'chromium',
-                command: '/usr/bin/chromium --enable-crashpad'
-            })
-        ).toBe(true);
-        expect(
-            isEverydayChromeProcess({
-                pid: 15,
-                name: 'Google Chrome',
-                command: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-            })
-        ).toBe(true);
+/** Counts how often ensure looks for a Chrome binary; it finds none. */
+function countLocates(): () => number {
+    let calls = 0;
+    seams.findChrome = () => {
+        calls += 1;
+        return null;
+    };
+    return () => calls;
+}
+
+describe('everyday Chrome process matching', () => {
+    it('matches Linux and macOS Google Chrome binaries', () => {
+        const everyday = [
+            proc(13, 'chrome', LINUX_CHROME),
+            proc(14, 'google-chrome', '/usr/bin/google-chrome --enable-crashpad'),
+            proc(15, 'Google Chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        ];
+        for (const item of everyday) expect(isEverydayChromeProcess(item), item.command).toBe(true);
     });
 
     it('ignores helpers, Playwright browsers, and the ensure debug profile', () => {
-        expect(
-            isEverydayChromeProcess({
-                pid: 21,
-                name: 'chrome',
-                command: '/opt/google/chrome/chrome --type=renderer'
-            })
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess({
-                pid: 22,
-                name: 'chrome',
-                command:
-                    '/home/runner/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome --headless'
-            })
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess(
-                {
-                    pid: 23,
-                    name: 'chrome',
-                    command: '/usr/bin/google-chrome --user-data-dir=/tmp/omni-chrome-debug-vitest-1'
-                },
-                { debugProfile: '/tmp/omni-chrome-debug-vitest-1' }
-            )
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess({
-                pid: 24,
-                name: 'cursor',
-                command: '/usr/share/cursor/cursor --type=zygote'
-            })
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess({
-                pid: 25,
-                name: 'chrome',
-                command:
-                    '/home/runner/app/node_modules/playwright-core/.local-browsers/chromium-1200/chrome-linux64/chrome'
-            })
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess({
-                pid: 26,
-                name: 'msedgewebview2.exe',
-                command: 'C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\msedgewebview2.exe'
-            })
-        ).toBe(false);
-        expect(
-            isEverydayChromeProcess({
-                pid: 27,
-                name: 'google-chrome-s',
-                command: '/usr/bin/google-chrome-stable'
-            })
-        ).toBe(true);
+        const ignored = [
+            proc(21, 'chrome', '/opt/google/chrome/chrome --type=renderer'),
+            proc(22, 'chrome', '/home/runner/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome --headless'),
+            proc(24, 'cursor', '/usr/share/cursor/cursor --type=zygote'),
+            proc(25, 'chrome', '/home/runner/app/node_modules/playwright-core/.local-browsers/chromium-1200/chrome-linux64/chrome'),
+            proc(26, 'chromium', '/usr/bin/chromium')
+        ];
+        for (const item of ignored) expect(isEverydayChromeProcess(item), item.command).toBe(false);
+        const debugProfile = '/tmp/omni-chrome-debug-vitest-1';
+        const debug = proc(23, 'chrome', `/usr/bin/google-chrome --user-data-dir=${debugProfile}`);
+        expect(isEverydayChromeProcess(debug, { debugProfile })).toBe(false);
+        expect(isEverydayChromeProcess(proc(27, 'google-chrome-s', '/usr/bin/google-chrome-stable'))).toBe(true);
     });
 
-    it('lists OS processes without throwing (Linux CI / Windows)', () => {
+    it('lists OS processes without throwing (Linux CI)', () => {
         const listed = listOsProcesses();
         expect(Array.isArray(listed)).toBe(true);
-        expect(listed.every((proc) => Number.isInteger(proc.pid) && proc.pid > 0)).toBe(true);
-        expect(hasEverydayChrome()).toBe(
-            listed.some((proc) => isEverydayChromeProcess(proc))
-        );
+        expect(listed.every((item) => Number.isInteger(item.pid) && item.pid > 0)).toBe(true);
+        expect(hasEverydayChrome()).toBe(listed.some((item) => isEverydayChromeProcess(item)));
     });
 
-    it('treats a fixture chrome.exe list as everyday Chrome and fails ensure closed', async () => {
-        setListOsProcessesForTests(() => [
-            {
-                pid: 4400,
-                name: 'chrome.exe',
-                command: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"'
-            }
-        ]);
-        let locateCalls = 0;
-        setFindChromeForTests(() => {
-            locateCalls += 1;
-            return null;
-        });
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(409);
-        }
-        expect(locateCalls).toBe(0);
+    it('treats a fixture Chrome list as everyday Chrome and fails ensure closed', async () => {
+        seams.listProcesses = () => [proc(4400, 'chrome', LINUX_CHROME)];
+        const locates = countLocates();
+        await rejection(ensureRuntime(), 409);
+        expect(locates()).toBe(0);
         expect(hasEverydayChrome()).toBe(true);
     });
 
     it('reaches the missing-binary 503 when the process list is empty', async () => {
-        setListOsProcessesForTests(() => []);
-        setFindChromeForTests(() => null);
-        clearProcessAttachHttp();
-        delete process.env.OMNI_CDP_URL;
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(503);
-            expect((error as AgentTabError).status).not.toBe(409);
-        }
+        seams.listProcesses = () => [];
+        seams.findChrome = () => null;
+        await rejection(ensureRuntime(), 503);
         expect(hasEverydayChrome()).toBe(false);
     });
 
     it('fails closed when the process list cannot be read', async () => {
-        setListOsProcessesForTests(() => {
-            throw new Error('tasklist unavailable');
-        });
-        let locateCalls = 0;
-        setFindChromeForTests(() => {
-            locateCalls += 1;
-            return null;
-        });
-
-        try {
-            await ensureRuntime();
-            throw new Error('expected ensureRuntime to fail');
-        } catch (error) {
-            expect(error).toBeInstanceOf(AgentTabError);
-            expect((error as AgentTabError).status).toBe(409);
-        }
-        expect(locateCalls).toBe(0);
+        seams.listProcesses = () => {
+            throw new Error('process list unavailable');
+        };
+        const locates = countLocates();
+        await rejection(ensureRuntime(), 409);
+        expect(locates()).toBe(0);
         expect(hasEverydayChrome()).toBe(true);
     });
 
-    it('parses Linux ps, Windows tasklist, and wmic listings', () => {
-        const linux = parsePsPidArgs(
-            ['  101 /opt/google/chrome/chrome', '  102 /usr/bin/chromium --type=gpu-process'].join(
-                '\n'
-            )
-        );
-        expect(linux).toEqual([
+    it('parses Linux ps listings', () => {
+        expect(parsePsPidArgs('  101 /opt/google/chrome/chrome\n  102 /usr/bin/google-chrome --type=gpu-process')).toEqual([
             { pid: 101, name: 'chrome', command: '/opt/google/chrome/chrome' },
-            { pid: 102, name: 'chromium', command: '/usr/bin/chromium --type=gpu-process' }
-        ]);
-
-        const tasklist = parseTasklistCsv(
-            [
-                '"chrome.exe","4400","Console","1","120,000 K"',
-                '"msedge.exe","4401","Console","1","80,000 K"'
-            ].join('\r\n')
-        );
-        expect(tasklist).toEqual([
-            { pid: 4400, name: 'chrome.exe', command: 'chrome.exe' },
-            { pid: 4401, name: 'msedge.exe', command: 'msedge.exe' }
-        ]);
-
-        const wmic = parseWmicCsv(
-            [
-                'Node,CommandLine,ExecutablePath,Name,ProcessId',
-                'BOX,"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe,chrome.exe,8800'
-            ].join('\r\n')
-        );
-        expect(wmic).toEqual([
-            {
-                pid: 8800,
-                name: 'chrome.exe',
-                command: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-            }
+            { pid: 102, name: 'google-chrome', command: '/usr/bin/google-chrome --type=gpu-process' }
         ]);
     });
 });

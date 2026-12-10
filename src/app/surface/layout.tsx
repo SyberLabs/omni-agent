@@ -6,6 +6,6 @@ export const metadata: Metadata = {
         'Product entry: local tabs, action refs, and PNG screenshots. No API key. Contract at /api/agent.'
 };
 
-export default function SurfaceLayout({ children }: { children: React.ReactNode }) {
+export default function SurfaceLayout({ children }: { children: React.ReactNode }): React.ReactNode {
     return children;
 }

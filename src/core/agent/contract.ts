@@ -1,176 +1,94 @@
-// ============================================
 // Frozen /api/agent product contract.
 // Callers depend on affordances + snapshot shape, not CDP or Playwright.
-// ============================================
 
 import type { JsonSchema } from './types';
+import { prop } from './util';
 
 export const AGENT_CONTRACT_VERSION = 1 as const;
 
 export const FROZEN_AFFORDANCE_IDS = [
-    'runtime.ensure',
-    'runtime.attach',
-    'runtime.targets',
-    'tabs.list',
-    'tabs.create',
-    'tabs.bind',
-    'tabs.read',
-    'tabs.act',
-    'tabs.dispose',
-    'tab.navigate',
-    'tab.click',
-    'tab.type',
-    'tab.screenshot'
+    'runtime.ensure', 'runtime.attach', 'runtime.targets',
+    'tabs.list', 'tabs.create', 'tabs.bind', 'tabs.read', 'tabs.act', 'tabs.dispose',
+    'tab.navigate', 'tab.click', 'tab.type', 'tab.screenshot'
 ] as const;
 
 export type FrozenAffordanceId = (typeof FROZEN_AFFORDANCE_IDS)[number];
 
-export const SNAPSHOT_REQUIRED_FIELDS = [
-    'id',
-    'title',
-    'url',
-    'text',
-    'actions',
-    'screenshot'
-] as const;
+export const SNAPSHOT_REQUIRED_FIELDS = ['id', 'title', 'url', 'text', 'actions', 'screenshot'] as const;
 
 export const TAB_RUNTIME_KINDS = ['cdp', 'playwright'] as const;
 
 export const FORBIDDEN_CALLER_KEYS = [
-    'browserContext',
-    'BrowserContext',
-    'storageState',
-    'debugPort',
-    'webSocketDebuggerUrl',
-    'userDataDir',
-    'profileDir',
-    'profilePath',
-    'cdpUrl',
-    'wsUrl'
+    'browserContext', 'BrowserContext', 'storageState', 'debugPort', 'webSocketDebuggerUrl',
+    'userDataDir', 'profileDir', 'profilePath', 'cdpUrl', 'wsUrl'
 ] as const;
 
-const actionSchema: JsonSchema = {
-    type: 'object',
-    required: ['ref', 'role', 'name', 'actions'],
-    properties: {
-        ref: { type: 'string' },
-        role: { type: 'string' },
-        name: { type: 'string' },
-        actions: { type: 'array' },
-        href: { type: 'string' },
-        value: { type: 'string' },
-        selector: { type: 'string' }
-    }
-};
-
-export const AGENT_TARGET_SCHEMA: JsonSchema = {
-    type: 'object',
-    required: ['id', 'title', 'url'],
-    properties: {
-        id: { type: 'string' },
-        title: { type: 'string' },
-        url: { type: 'string' }
-    }
-};
-
-export const AGENT_TAB_SNAPSHOT_SCHEMA: JsonSchema = {
-    type: 'object',
-    required: [...SNAPSHOT_REQUIRED_FIELDS],
-    properties: {
-        id: { type: 'string' },
-        title: { type: 'string' },
-        url: { type: 'string' },
-        text: { type: 'string' },
-        actions: { type: 'array', items: actionSchema },
-        screenshot: { type: 'string' },
-        links: { type: 'array' },
-        createdAt: { type: 'number' },
-        updatedAt: { type: 'number' }
-    }
-};
-
-const affordanceSchema: JsonSchema = {
-    type: 'object',
-    required: ['id', 'description', 'method', 'path', 'inputSchema', 'mutates', 'keyRequired'],
-    properties: {
-        id: { type: 'string' },
-        description: { type: 'string' },
-        method: { type: 'string' },
-        path: { type: 'string' },
-        inputSchema: { type: 'object' },
-        mutates: { type: 'array' },
-        keyRequired: { type: 'boolean' }
-    }
-};
-
-export const AGENT_DISCOVERY_SCHEMA: JsonSchema = {
-    type: 'object',
-    required: ['name', 'keyRequired', 'description', 'invoke', 'affordances', 'contract'],
-    properties: {
-        name: { type: 'string' },
-        keyRequired: { type: 'boolean' },
-        description: { type: 'string' },
-        invoke: { type: 'object' },
-        tabRuntime: { type: 'string', enum: [...TAB_RUNTIME_KINDS] },
-        affordances: { type: 'array', items: affordanceSchema },
-        contract: {
-            type: 'object',
-            required: ['version', 'snapshotRequired', 'tabRuntime'],
-            properties: {
-                version: { type: 'number' },
-                snapshotRequired: { type: 'array' },
-                tabRuntime: { type: 'object' }
-            }
-        }
-    }
-};
-
-export function contractDiscoveryMeta() {
-    return {
-        version: AGENT_CONTRACT_VERSION,
-        snapshotRequired: [...SNAPSHOT_REQUIRED_FIELDS],
-        tabRuntime: {
-            discoveryOnly: true as const,
-            enum: [...TAB_RUNTIME_KINDS]
-        }
-    };
+/** An object schema; a string field is shorthand for `{ type }`. */
+function object(required: readonly string[], fields: Record<string, string | JsonSchema>): JsonSchema {
+    const entries = Object.entries(fields).map(([key, field]) => [key, typeof field === 'string' ? { type: field } : field]);
+    return { type: 'object', required: [...required], properties: Object.fromEntries(entries) };
 }
 
+const actionSchema = object(['ref', 'role', 'name', 'actions'], {
+    ref: 'string', role: 'string', name: 'string', actions: 'array', href: 'string', value: 'string', selector: 'string'
+});
+
+export const AGENT_TARGET_SCHEMA = object(['id', 'title', 'url'], { id: 'string', title: 'string', url: 'string' });
+
+export const AGENT_TAB_SNAPSHOT_SCHEMA = object(SNAPSHOT_REQUIRED_FIELDS, {
+    id: 'string', title: 'string', url: 'string', text: 'string',
+    actions: { type: 'array', items: actionSchema },
+    screenshot: 'string', links: 'array', createdAt: 'number', updatedAt: 'number'
+});
+
+const affordanceSchema = object(['id', 'description', 'method', 'path', 'inputSchema', 'mutates', 'keyRequired'], {
+    id: 'string', description: 'string', method: 'string', path: 'string', inputSchema: 'object', mutates: 'array', keyRequired: 'boolean'
+});
+
+export const AGENT_DISCOVERY_SCHEMA = object(['name', 'keyRequired', 'description', 'invoke', 'affordances', 'contract'], {
+    name: 'string', keyRequired: 'boolean', description: 'string', invoke: 'object',
+    tabRuntime: { type: 'string', enum: [...TAB_RUNTIME_KINDS] },
+    affordances: { type: 'array', items: affordanceSchema },
+    contract: object(['version', 'snapshotRequired', 'tabRuntime'], { version: 'number', snapshotRequired: 'array', tabRuntime: 'object' })
+});
+
+export const CONTRACT_META = {
+    version: AGENT_CONTRACT_VERSION,
+    snapshotRequired: SNAPSHOT_REQUIRED_FIELDS,
+    tabRuntime: { discoveryOnly: true, enum: TAB_RUNTIME_KINDS }
+} as const;
+
+export const isAffordanceId = (id: string): id is FrozenAffordanceId =>
+    FROZEN_AFFORDANCE_IDS.some((known) => known === id);
+
+function typeOf(value: unknown): string {
+    if (Array.isArray(value)) return 'array';
+    return value === null ? 'null' : typeof value;
+}
+
+function enumErrors(schema: JsonSchema, value: unknown, at: string): string[] {
+    if (!schema.enum || (typeof value === 'string' && schema.enum.includes(value))) return [];
+    return [`${at}: expected one of ${schema.enum.join('|')}`];
+}
+
+function fieldErrors(schema: JsonSchema, value: unknown, at: string): string[] {
+    const missing = (schema.required ?? []).filter((key) => prop(value, key) === undefined);
+    const present = Object.entries(schema.properties ?? {}).filter(([key]) => prop(value, key) !== undefined);
+    return [
+        ...missing.map((key) => `${at}: missing ${key}`),
+        ...present.flatMap(([key, child]) => validateAgainstSchema(child, prop(value, key), `${at}.${key}`))
+    ];
+}
+
+function itemErrors(schema: JsonSchema, value: unknown, at: string): string[] {
+    const items = schema.items;
+    if (!items || !Array.isArray(value)) return [];
+    return value.flatMap((item: unknown, index) => validateAgainstSchema(items, item, `${at}[${index}]`));
+}
+
+/** Errors for `value` against the small JSON-schema subset the contract uses. */
 export function validateAgainstSchema(schema: JsonSchema, value: unknown, at = '$'): string[] {
-    const errors: string[] = [];
-    const expected = schema.type;
-    const actual = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
-    if (expected === 'object' && (actual !== 'object' || value === null)) {
-        return [`${at}: expected object, got ${actual}`];
-    }
-    if (expected === 'array' && actual !== 'array') {
-        return [`${at}: expected array, got ${actual}`];
-    }
-    if (expected === 'string' && actual !== 'string') {
-        return [`${at}: expected string, got ${actual}`];
-    }
-    if (expected === 'number' && actual !== 'number') {
-        return [`${at}: expected number, got ${actual}`];
-    }
-    if (expected === 'boolean' && actual !== 'boolean') {
-        return [`${at}: expected boolean, got ${actual}`];
-    }
-    if (schema.enum && (typeof value !== 'string' || !schema.enum.includes(value))) {
-        errors.push(`${at}: expected one of ${schema.enum.join('|')}`);
-    }
-    if (expected === 'object' && value && typeof value === 'object' && !Array.isArray(value)) {
-        const record = value as Record<string, unknown>;
-        for (const key of schema.required || []) {
-            if (!(key in record)) errors.push(`${at}: missing ${key}`);
-        }
-        for (const [key, child] of Object.entries(schema.properties || {})) {
-            if (key in record) errors.push(...validateAgainstSchema(child, record[key], `${at}.${key}`));
-        }
-    }
-    if (expected === 'array' && Array.isArray(value) && schema.items) {
-        value.forEach((item, index) => {
-            errors.push(...validateAgainstSchema(schema.items!, item, `${at}[${index}]`));
-        });
-    }
-    return errors;
+    const actual = typeOf(value);
+    if (actual !== schema.type) return [`${at}: expected ${schema.type}, got ${actual}`];
+    return [...enumErrors(schema, value, at), ...fieldErrors(schema, value, at), ...itemErrors(schema, value, at)];
 }

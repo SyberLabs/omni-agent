@@ -1,9 +1,10 @@
-// ============================================
-// Shared in-page extract for refs. String so CDP and
-// the Playwright test adapter can both evaluate it.
-// ============================================
+// In-page scripts, as strings so CDP and the Playwright test adapter can both evaluate them.
 
 import type { Actionable, PageLink } from './types';
+import { str } from './util';
+
+export const PAGE_TEXT_SOURCE =
+    '({ title: document.title, url: location.href, text: document.body ? document.body.innerText : "" })';
 
 export const EXTRACT_ACTIONS_SOURCE = `(() => {
     const nodes = [
@@ -63,49 +64,45 @@ export const EXTRACT_ACTIONS_SOURCE = `(() => {
     return nodes.slice(0, 40).map((el, i) => {
         const ref = 'e' + (i + 1);
         el.setAttribute('data-omni-ref', ref);
-        const role = roleOf(el);
-        const actions = role === 'textbox' ? ['type'] : ['click'];
         const href = el.tagName.toLowerCase() === 'a' ? el.href : '';
         const value = 'value' in el ? String(el.value || '') : '';
         return {
             ref: ref,
-            role: role,
+            role: roleOf(el),
             name: nameOf(el),
             href: href,
             value: value,
-            actions: actions,
             selector: selectorOf(el, i + 1)
         };
     });
 })()`;
 
-type RawAction = {
-    ref: string;
-    role: Actionable['role'];
-    name: string;
-    href: string;
-    value: string;
-    actions: Array<'click' | 'type'>;
-    selector: string;
-};
+const ROLES: Array<Actionable['role']> = ['button', 'link', 'textbox', 'checkbox', 'combobox'];
 
-export function actionsFromRaw(raw: RawAction[]): Actionable[] {
-    return raw.map((item) => {
-        const action: Actionable = {
-            ref: item.ref,
-            role: item.role,
-            name: item.name,
-            actions: item.actions,
-            selector: item.selector
-        };
-        if (item.href) action.href = item.href;
-        if (item.value) action.value = item.value;
-        return action;
-    });
+function toAction(item: unknown): Actionable[] {
+    const role = ROLES.find((known) => known === str(item, 'role'));
+    if (role === undefined) return [];
+    const action: Actionable = {
+        ref: str(item, 'ref'),
+        role,
+        name: str(item, 'name'),
+        actions: role === 'textbox' ? ['type'] : ['click'],
+        selector: str(item, 'selector')
+    };
+    const href = str(item, 'href');
+    const value = str(item, 'value');
+    if (href !== '') action.href = href;
+    if (value !== '') action.value = value;
+    return [action];
+}
+
+/** Validate what EXTRACT_ACTIONS_SOURCE returned. */
+export function actionsFromRaw(raw: unknown): Actionable[] {
+    return Array.isArray(raw) ? raw.flatMap(toAction) : [];
 }
 
 export function linksFromActions(actions: Actionable[]): PageLink[] {
-    return actions
-        .filter((action) => action.role === 'link' && action.href)
-        .map((action) => ({ href: action.href as string, text: action.name }));
+    return actions.flatMap((action) =>
+        action.role === 'link' && action.href !== undefined ? [{ href: action.href, text: action.name }] : []
+    );
 }

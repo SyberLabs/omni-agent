@@ -1,47 +1,31 @@
-// ============================================
-// Product entry: README + /surface, not create-next-app / Citadel.
-// Does not import Playwright or CDP internals.
-// ============================================
+// Product entry: README + /surface, not create-next-app / Citadel. Does not import Playwright
+// or CDP internals.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-function read(rel: string) {
-    // Normalise EOLs: these assertions slice fixed character windows, and a
-    // CRLF checkout on Windows shifts every offset by one byte per line.
-    const raw = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
-    return raw.split('\r\n').join('\n');
-}
+/** File text with LF line ends: the README checks slice fixed windows, and CRLF would shift them. */
+const read = (rel: string): string => fs.readFileSync(path.join(process.cwd(), rel), 'utf8').split('\r\n').join('\n');
+
+const matchesAll = (text: string, patterns: RegExp[]): void => {
+    for (const pattern of patterns) expect(text).toMatch(pattern);
+};
 
 describe('product entry is the agent surface', () => {
     it('README leads with the keyless agent surface, not create-next-app', () => {
         const readme = read('README.md');
         const lead = readme.slice(0, 900);
-        expect(lead).toMatch(/keyless agent surface/i);
-        expect(lead).toMatch(/\/api\/agent/);
-        expect(lead).toMatch(/\/surface/);
-        expect(lead).toMatch(/Chrome|CDP/i);
-        expect(lead).toMatch(/Playwright/);
-        expect(lead).toMatch(/test adapter/i);
-        expect(lead.toLowerCase()).not.toContain('create-next-app');
-        expect(lead.toLowerCase()).not.toContain('bootstrapped');
-
-        const surfaceAt = readme.indexOf('/surface');
-        expect(surfaceAt).toBeGreaterThan(-1);
+        matchesAll(lead, [/keyless agent surface/i, /\/api\/agent/, /\/surface/, /Chrome|CDP/i, /Playwright/, /test adapter/i]);
+        expect(readme.indexOf('/surface')).toBeGreaterThan(-1);
         // This repo is the surface alone; nothing else may claim the lead.
-        expect(lead.toLowerCase()).not.toContain('citadel');
-        expect(lead.toLowerCase()).not.toContain('garden');
+        for (const word of ['create-next-app', 'bootstrapped', 'citadel', 'garden']) expect(lead.toLowerCase()).not.toContain(word);
     });
 
     it('/surface copy names the product and links discover', () => {
         const page = read('src/app/surface/page.tsx');
         const client = read('src/app/surface/SurfaceClient.tsx');
-        expect(client).toMatch(/this is the product/i);
-        expect(client).toMatch(/no API key/i);
-        expect(client).toMatch(/href=["']\/api\/agent["']/);
-        expect(client).toMatch(/refs?/);
-        expect(client).toMatch(/screenshot/i);
+        matchesAll(client, [/this is the product/i, /no API key/i, /href=["']\/api\/agent["']/, /refs?/, /screenshot/i]);
         expect(page).toContain('LOOP_BUTTON_ID');
         expect(page).toContain('loop');
         expect(page).not.toMatch(/redirect\(['"]\/['"]\)/);
@@ -50,27 +34,26 @@ describe('product entry is the agent surface', () => {
 
     it('README documents runtime.ensure as the first-class how-to', () => {
         const readme = read('README.md');
-        expect(readme).toMatch(/^## Open a debuggable Chrome/m);
-        expect(readme).toMatch(/runtime\.ensure/);
-        expect(readme).toMatch(/npm run chrome:debug/);
+        matchesAll(readme, [
+            /^## Open a debuggable Chrome/m,
+            /runtime\.ensure/,
+            /do not need to remember|--remote-debugging-port for the agent/,
+            /runtime\.attach/,
+            /cdpUrl|port/,
+            /does not quit/i,
+            /runtime\.targets/,
+            /tabs\.bind/,
+            /targetId/,
+            /unbind/i,
+            /stays up/,
+            /will not open a second Chrome/i,
+            /if Chrome is quit|opens your Chrome/i,
+            /your profile/i,
+            /not a blank debug profile/i
+        ]);
         expect(readme).not.toMatch(/^## Attach to an already-open Chrome/m);
-        expect(readme).toMatch(/do not need to remember|--remote-debugging-port for the agent/);
-        expect(readme).toMatch(/runtime\.attach/);
-        expect(readme).toMatch(/cdpUrl|port/);
-        expect(readme).toMatch(/does not quit/i);
-        expect(readme).toMatch(/runtime\.targets/);
-        expect(readme).toMatch(/tabs\.bind/);
-        expect(readme).toMatch(/targetId/);
-        expect(readme).toMatch(/unbind/i);
-        expect(readme).toMatch(/stays up/);
-        expect(readme).toMatch(/will not open a second Chrome/i);
-        expect(readme).toMatch(/if Chrome is quit|opens your Chrome/i);
-        expect(readme).toMatch(/your profile/i);
-        expect(readme).toMatch(/not a blank debug profile/i);
-        const ensureHeading = readme.indexOf('## Open a debuggable Chrome');
-        const envFootnote = readme.indexOf('Optional attach to an already-running browser');
-        expect(ensureHeading).toBeGreaterThan(-1);
-        expect(envFootnote).toBe(-1);
+        expect(readme.indexOf('## Open a debuggable Chrome')).toBeGreaterThan(-1);
+        expect(readme.indexOf('Optional attach to an already-running browser')).toBe(-1);
     });
 
     it('/ leads to the surface, the only product here', () => {

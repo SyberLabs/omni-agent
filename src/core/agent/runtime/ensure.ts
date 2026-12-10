@@ -1,344 +1,101 @@
-// ============================================
-// runtime.ensure — first-class keyless attach helper.
-// Reuse an already-debuggable Chrome, or launch the user's Chrome (their
-// profile) with remote debugging. .omni/chrome-debug is fallback only when
-// there is no default profile. Never open the default profile while Chrome
-// is already running. Does not use Playwright. Does not quit Chrome on
-// tabs.dispose.
-// ============================================
+// runtime.ensure: reuse an already-debuggable Chrome, or launch the user's Chrome (their
+// profile) with remote debugging. .omni/chrome-debug is only for machines with no default
+// profile. Never opens the default profile while everyday Chrome runs. tabs.dispose never
+// quits a Chrome this launched. Does not use Playwright.
 
-import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { AgentTabError } from '../errors';
-import { attachRuntime, clearProcessAttachHttp, getProcessAttachHttp, probeCdpHttp } from './attach';
-import { findChrome, setFindChromeForTests } from './chrome';
-import { hasEverydayChrome, setEverydayChromeRunningForTests as setEverydayChromeHook } from './chromeProcesses';
-import { ensureDir, inTest } from './paths';
+import { createServer } from 'node:net';
+import { AgentTabError, removeDir } from '../util';
+import { attachRuntime, clearProcessAttachHttp, getProcessAttachHttp } from './attach';
+import { browserSocket, chromeArgs, clearLocks, freePort, isRunning, launchChrome, requireChrome, resolveExistingDefaultUserDataDir, stopChrome } from './chrome';
+import { hasEverydayChrome } from './chromeProcesses';
+import { inTest, omniDir } from './state';
 import { clearTabRuntimeCache } from './resolve';
-import { resolveExistingDefaultUserDataDir } from './userDataDir';
+import { seams, type EnsuredChrome, type LaunchProfile } from './types';
 
-export const DEFAULT_DEBUG_PORT = 9222;
+const DEFAULT_DEBUG_PORT = 9222;
 
-export type EnsureResult = {
-    attached: true;
-    launched: boolean;
-    tabRuntime: 'cdp';
-    disposeCloses: 'omni-target';
-};
+export type EnsureResult = { attached: true; launched: boolean; tabRuntime: 'cdp'; disposeCloses: 'omni-target' };
 
-export type EnsureLaunchKind = 'default' | 'debug';
+let ensured: EnsuredChrome | null = null;
 
-type LaunchedDebugChrome = {
-    proc: ChildProcess;
-    httpBase: string;
-    port: number;
-    profile: string;
-    kind: EnsureLaunchKind;
-};
+export const debugChromeProfile = (): string => omniDir(process.env.OMNI_CHROME_DEBUG_PROFILE, 'chrome-debug');
 
-export type EnsureLaunchResolved = {
-    dir: string;
-    kind: EnsureLaunchKind;
-};
-
-type EnsureLaunchFn = (
-    chrome: string,
-    args: string[],
-    resolved: EnsureLaunchResolved
-) => Promise<LaunchedDebugChrome>;
-
-let launchedDebug: LaunchedDebugChrome | null = null;
-let launchOverride: EnsureLaunchFn | null = null;
-
-export function debugChromeProfile(): string {
-    if (process.env.OMNI_CHROME_DEBUG_PROFILE) return process.env.OMNI_CHROME_DEBUG_PROFILE;
-    if (inTest()) {
-        return path.join(
-            os.tmpdir(),
-            `omni-chrome-debug-vitest-${process.env.VITEST_WORKER_ID || process.pid}`
-        );
-    }
-    return path.join(process.cwd(), '.omni', 'chrome-debug');
+/** The well-known debug port, or null in tests (ephemeral ports keep parallel files apart). */
+function configuredPort(): number | null {
+    const raw = process.env.OMNI_CHROME_DEBUG_PORT ?? '';
+    if (inTest() && raw === '') return null;
+    const port = raw === '' ? DEFAULT_DEBUG_PORT : Number(raw);
+    return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 }
 
-export function resolveEnsureProfile(chrome?: string | null): EnsureLaunchResolved {
-    const existing = resolveExistingDefaultUserDataDir({ chromeBinary: chrome });
-    if (existing) return { dir: existing, kind: 'default' };
-    return { dir: debugChromeProfile(), kind: 'debug' };
-}
-
-function chromeHeadless(): boolean {
-    if (process.env.OMNI_CHROME_HEADLESS === '1') return true;
-    if (process.env.OMNI_CHROME_HEADLESS === '0') return false;
-    return !process.env.DISPLAY && process.platform === 'linux';
-}
-
-function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function clearChromeLocks(profile: string): void {
-    for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort']) {
-        const file = path.join(profile, name);
-        try {
-            if (fs.existsSync(file)) fs.rmSync(file, { force: true });
-        } catch {
-            // stale lock from a killed Chrome
-        }
-    }
-}
-
-async function isPortFree(port: number): Promise<boolean> {
+function isPortFree(port: number): Promise<boolean> {
     return new Promise((resolve) => {
         const server = createServer();
         server.once('error', () => resolve(false));
-        server.listen(port, '127.0.0.1', () => {
-            server.close(() => resolve(true));
-        });
+        server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
     });
 }
 
-async function freePort(): Promise<number> {
-    return new Promise((resolve, reject) => {
-        const server = createServer();
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') {
-                server.close();
-                reject(new Error('Failed to allocate a debug port'));
-                return;
-            }
-            const port = addr.port;
-            server.close(() => resolve(port));
-        });
-        server.on('error', reject);
-    });
-}
-
-async function pickDebugPort(): Promise<number> {
-    // Tests use an ephemeral port so parallel files do not collide on 9222.
-    if (inTest() && !process.env.OMNI_CHROME_DEBUG_PORT) return freePort();
-    const preferred = Number(process.env.OMNI_CHROME_DEBUG_PORT || DEFAULT_DEBUG_PORT);
-    if (Number.isInteger(preferred) && preferred > 0 && preferred <= 65535) {
-        if (await isPortFree(preferred)) return preferred;
-    }
-    return freePort();
-}
-
-async function probeExisting(httpBase: string, timeoutMs = 400): Promise<boolean> {
-    try {
-        await probeCdpHttp(httpBase.replace(/\/$/, ''), timeoutMs);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-async function findExistingDebugChrome(): Promise<string | null> {
-    const candidates: string[] = [];
-    const attached = getProcessAttachHttp();
-    if (attached) candidates.push(attached);
-    if (launchedDebug?.httpBase) candidates.push(launchedDebug.httpBase);
-    if (process.env.OMNI_CDP_URL) candidates.push(process.env.OMNI_CDP_URL);
-    // Product probes the well-known debug port. Tests skip it so a leftover
-    // or parallel-file Chrome on 9222 cannot steal the missing-binary path.
-    if (!inTest() || process.env.OMNI_CHROME_DEBUG_PORT) {
-        const preferred = Number(process.env.OMNI_CHROME_DEBUG_PORT || DEFAULT_DEBUG_PORT);
-        if (Number.isInteger(preferred) && preferred > 0 && preferred <= 65535) {
-            candidates.push(`http://127.0.0.1:${preferred}`);
-        }
-    }
-
-    const seen = new Set<string>();
-    for (const raw of candidates) {
-        const base = raw.replace(/\/$/, '');
-        if (!base || seen.has(base)) continue;
-        seen.add(base);
-        if (await probeExisting(base)) return base;
+async function findDebuggableChrome(): Promise<string | null> {
+    const port = configuredPort();
+    const candidates = [getProcessAttachHttp(), ensured?.httpBase, process.env.OMNI_CDP_URL, port === null ? null : `http://127.0.0.1:${port}`];
+    const bases = new Set(candidates.flatMap((base) => (typeof base === 'string' && base !== '' ? [base.replace(/\/$/, '')] : [])));
+    for (const base of bases) {
+        const up = await browserSocket(base, 400).then(() => true, () => false);
+        if (up) return base;
     }
     return null;
 }
 
-function chromeLaunchArgs(profile: string, port: number, kind: EnsureLaunchKind): string[] {
-    const args = [
-        `--user-data-dir=${profile}`,
-        `--remote-debugging-port=${port}`,
-        '--remote-debugging-address=127.0.0.1',
-        '--no-first-run',
-        '--no-default-browser-check'
-    ];
-    if (kind === 'debug') {
-        args.push(
-            '--disable-sync',
-            '--disable-extensions',
-            '--disable-default-apps',
-            '--disable-background-networking'
-        );
+async function launchDebugChrome(chrome: string): Promise<EnsuredChrome> {
+    const existing = resolveExistingDefaultUserDataDir();
+    const profile: LaunchProfile = existing === null ? { dir: debugChromeProfile(), kind: 'debug' } : { dir: existing, kind: 'default' };
+    // Only the dedicated debug profile: never clear locks on the user's default profile.
+    if (profile.kind === 'debug') {
+        fs.mkdirSync(profile.dir, { recursive: true });
+        clearLocks(profile.dir);
     }
-    args.push('--no-sandbox', '--disable-dev-shm-usage');
-    if (kind === 'debug') args.push('about:blank');
-    if (chromeHeadless()) args.unshift('--headless=new');
-    return args;
-}
-
-async function launchDebugChrome(chrome: string): Promise<LaunchedDebugChrome> {
-    const resolved = resolveEnsureProfile(chrome);
-    // Dedicated debug profile only. Never clear SingletonLock on the user's default profile.
-    if (resolved.kind === 'debug') {
-        ensureDir(resolved.dir);
-        clearChromeLocks(resolved.dir);
-    }
-    const port = await pickDebugPort();
-    const args = chromeLaunchArgs(resolved.dir, port, resolved.kind);
-
-    if (launchOverride) {
-        const entry = await launchOverride(chrome, args, resolved);
-        launchedDebug = entry;
-        return entry;
-    }
-
-    const proc = spawn(chrome, args, {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        detached: false
-    });
-    let stderr = '';
-    proc.stderr?.on('data', (chunk) => {
-        stderr += String(chunk);
-        if (stderr.length > 4000) stderr = stderr.slice(-4000);
-    });
+    const preferred = configuredPort();
+    const port = preferred !== null && (await isPortFree(preferred)) ? preferred : await freePort();
+    const args = chromeArgs({ profile: profile.dir, port, disposable: profile.kind === 'debug' });
+    if (seams.launch) return seams.launch(args, profile);
     const httpBase = `http://127.0.0.1:${port}`;
-    const dead = new Promise<never>((_, reject) => {
-        proc.once('exit', (code) => {
-            if (launchedDebug?.proc === proc) launchedDebug = null;
-            reject(new AgentTabError(502, `Chrome exited (${code}): ${stderr.slice(0, 400)}`));
-        });
-    });
-    try {
-        await Promise.race([probeCdpHttp(httpBase, 15_000), dead]);
-    } catch (error) {
-        if (proc.exitCode == null) {
-            try {
-                proc.kill('SIGTERM');
-            } catch {
-                // already gone
-            }
-        }
-        throw error;
-    }
-    proc.removeAllListeners('exit');
-    proc.once('exit', () => {
-        if (launchedDebug?.proc === proc) launchedDebug = null;
-    });
-    const entry = { proc, httpBase, port, profile: resolved.dir, kind: resolved.kind };
-    launchedDebug = entry;
-    return entry;
+    const proc = await launchChrome(chrome, args, httpBase);
+    return { httpBase, profile, pid: proc.pid, alive: () => isRunning(proc), stop: () => stopChrome(proc, 400) };
 }
 
 export async function ensureRuntime(): Promise<EnsureResult> {
-    const existing = await findExistingDebugChrome();
-    if (existing) {
+    const result = { attached: true, tabRuntime: 'cdp', disposeCloses: 'omni-target' } as const;
+    const existing = await findDebuggableChrome();
+    if (existing !== null) {
         await attachRuntime({ cdpUrl: existing });
-        return {
-            attached: true,
-            launched: false,
-            tabRuntime: 'cdp',
-            disposeCloses: 'omni-target'
-        };
+        return { ...result, launched: false };
     }
-
-    const excludePids = new Set<number>();
-    if (launchedDebug?.proc?.pid) excludePids.add(launchedDebug.proc.pid);
+    const excludePids = ensured?.pid === undefined ? [] : [ensured.pid];
     if (hasEverydayChrome({ excludePids, debugProfile: debugChromeProfile() })) {
         throw new AgentTabError(
             409,
-            'Everyday Chrome/Chromium/Edge is already open and is not debuggable. ' +
+            'Everyday Chrome is already open and is not debuggable. ' +
                 'Quit it, or restart it with remote debugging, then retry runtime.ensure. ' +
                 'OmniOS will not launch a second Chrome on top of yours.'
         );
     }
-
-    const chrome = findChrome();
-    if (!chrome) {
-        throw new AgentTabError(
-            503,
-            'No local Chrome/Chromium/Edge found. Install Chrome or set OMNI_CHROME_PATH. ' +
-                'Playwright is not the product runtime (OMNI_TAB_RUNTIME=playwright is test/CI only).'
-        );
-    }
-
-    const launched = await launchDebugChrome(chrome);
-    await attachRuntime({ cdpUrl: launched.httpBase });
-    return {
-        attached: true,
-        launched: true,
-        tabRuntime: 'cdp',
-        disposeCloses: 'omni-target'
-    };
+    ensured = await launchDebugChrome(requireChrome());
+    await attachRuntime({ cdpUrl: ensured.httpBase });
+    return { ...result, launched: true };
 }
 
-/** Test hook: force a missing Chrome binary for the fail-clean path. */
-export function setEnsureChromeLocatorForTests(fn: (() => string | null) | null): void {
-    setFindChromeForTests(fn);
-}
+/** Test hook: the Chrome runtime.ensure launched, if any. */
+export const __ensuredChrome = (): EnsuredChrome | null => ensured;
 
-/** Test hook: force everyday Chrome running / not running for the fail-closed path. */
-export function setEverydayChromeRunningForTests(value: boolean | null): void {
-    setEverydayChromeHook(value);
-}
-
-/** Test hook: intercept Chrome spawn so contract tests do not launch a real browser. */
-export function setEnsureLaunchForTests(fn: EnsureLaunchFn | null): void {
-    launchOverride = fn;
-}
-
-/** Test hook: true if runtime.ensure currently owns a launched Chrome. */
-export function __hasLaunchedDebugChrome(): boolean {
-    return Boolean(launchedDebug?.proc && launchedDebug.proc.exitCode == null);
-}
-
-/** Test hook: which profile the last ensure launch used. Not a caller-visible field. */
-export function __ensuredLaunchProfile(): EnsureLaunchResolved | null {
-    if (!launchedDebug) return null;
-    return { dir: launchedDebug.profile, kind: launchedDebug.kind };
-}
-
-/**
- * Test hook: stop a Chrome that runtime.ensure launched.
- * Product tabs.dispose never calls this — an ensure-launched Chrome stays up.
- */
+/** Test hook: stop that Chrome. Product tabs.dispose never does this. */
 export async function __stopEnsuredChrome(): Promise<void> {
-    const entry = launchedDebug;
-    launchedDebug = null;
-    if (entry?.proc && entry.proc.exitCode == null) {
-        try {
-            entry.proc.kill('SIGTERM');
-        } catch {
-            // already gone
-        }
-        await sleep(400);
-        if (entry.proc.exitCode == null) {
-            try {
-                entry.proc.kill('SIGKILL');
-            } catch {
-                // already gone
-            }
-            await sleep(200);
-        }
-    }
-    // Never delete the user's default profile — only the dedicated debug fallback.
-    if (entry?.kind !== 'default') {
-        const profile = entry?.profile || debugChromeProfile();
-        if (inTest() && fs.existsSync(profile)) {
-            try {
-                fs.rmSync(profile, { recursive: true, force: true });
-            } catch {
-                // leftover test profile
-            }
-        }
-    }
+    const entry = ensured;
+    ensured = null;
+    await entry?.stop();
+    // Never delete the user's default profile, only the test debug fallback.
+    if (inTest() && entry?.profile.kind !== 'default') await removeDir(entry?.profile.dir ?? debugChromeProfile());
     clearProcessAttachHttp();
     clearTabRuntimeCache();
 }

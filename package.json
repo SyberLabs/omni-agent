@@ -10,8 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "chrome:debug": "npx tsx scripts/chrome-debug.ts"
+    "test:watch": "vitest"
   },
   "dependencies": {
     "next": "16.4.6",
@@ -27,7 +26,6 @@
     "eslint-config-next": "16.1.1",
     "playwright": "^1.61.1",
     "tailwindcss": "^4",
-    "tsx": "^4.19.2",
     "typescript": "^5",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.12"

@@ -14,7 +14,7 @@ npm run dev
 - Product (human / browser-agent): [http://localhost:3000/surface](http://localhost:3000/surface)
 - Contract (discover): [http://localhost:3000/api/agent](http://localhost:3000/api/agent)
 
-Needs local **Chrome / Chromium / Edge** on the machine running the surface
+Needs local **Google Chrome** on the machine running the surface
 (or `OMNI_CHROME_PATH`). Call `runtime.ensure` - it reuses an already-debuggable
 Chrome or launches one. You do not need to remember `--remote-debugging-port`.
 If everyday Chrome is already open without remote debugging, ensure will not
@@ -117,12 +117,13 @@ disposable local profile.
 
 The product path is `runtime.ensure` (`GET /api/agent` lists it). An agent
 does not remember a CLI flag. Empty input: reuse an already-debuggable
-Chrome if one is up. If everyday Chrome/Chromium/Edge is already open and
+Chrome if one is up. If everyday Chrome is already open and
 not debuggable, ensure will not open a second Chrome on top of yours -
 quit it or restart it with remote debugging, then retry. If Chrome is quit,
 ensure opens your Chrome (your profile), not a blank debug profile.
 `.omni/chrome-debug` is only a fallback when there is no default profile
-(CI / no home).
+(CI / no home). On Windows ensure cannot list processes, so it fails closed
+unless a debuggable Chrome is already up; use `runtime.attach` there.
 
 ```bash
 # no --remote-debugging-port for the agent
@@ -149,13 +150,6 @@ curl -o shot.png http://localhost:3000/api/agent/tabs/TAB_ID/screenshot
 
 curl -X DELETE http://localhost:3000/api/agent/tabs/TAB_ID
 # bound page stays open; OmniOS tab is gone. Chrome stays up.
-```
-
-Optional companion if you want a Chrome window first (then `runtime.ensure`
-attaches to it):
-
-```bash
-npm run chrome:debug
 ```
 
 `runtime.attach` remains for a specific `{ "cdpUrl" }` or `{ "port" }`.
